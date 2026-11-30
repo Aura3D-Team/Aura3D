@@ -1,5 +1,6 @@
 #include "aura/Renderer/Vulkan/VkAura/VkInstanceManager/VkInstanceManager.h"
 
+#include <cstring>
 #include <set>
 
 #include "aura/Core/AuraException/AuraException.h"

@@ -11,12 +11,10 @@ struct Vertex3D {
     glm::vec3 normal;
 };
 
-template <typename VertexType>
-struct Mesh {
-    std::vector<VertexType> vertices;
+struct Mesh3D {
+    std::vector<Vertex3D> vertices;
     std::vector<u32> indices;
 };
-using Mesh3D = Mesh<Vertex3D>;
 }
 ```
 

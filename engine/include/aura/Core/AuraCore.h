@@ -3,8 +3,6 @@
 
 #pragma once
 
-#define GLM_FORCE_RADIANS
-
 /*
  * Not GLM_FORCE_DEPTH_ZERO_TO_ONE: backends disagree on clip-space depth
  * (Vulkan wants [0,1], OpenGL/software want [-1,1]) and the choice is made at
@@ -15,8 +13,6 @@
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
-#include <glm/gtc/quaternion.hpp>
-#include <glm/gtc/type_ptr.hpp>
 #include <vector>
 
 #include "aura/aura.h"
@@ -98,10 +94,7 @@ struct MaterialUniforms
 };
 static_assert(sizeof(MaterialUniforms) == 64, "std430 layout of the material table");
 
-/**
- * @struct Vertex3d
- * @brief Base struct for 3D geometry.
- */
+/// Lit, textured 3D geometry.
 struct Vertex3D
 {
     glm::vec3 pos;      //! (x, y, z)
@@ -124,15 +117,10 @@ enum class BatchSpace : u8
     World,  ///< Through the current model, view and projection.
 };
 
-/**
- * @struct Mesh
- * @brief CPU-side geometry storage.
- *
- * This can be used directly by the CPU renderer or uploaded to GPU buffers.
- */
-template <typename VertexType> struct Mesh
+/// CPU-side geometry, for IRenderer::createMesh() or the software renderer.
+struct Mesh3D
 {
-    std::vector<VertexType> vertices;
+    std::vector<Vertex3D> vertices;
     std::vector<u32> indices;
 
     [[nodiscard]]
@@ -146,32 +134,6 @@ template <typename VertexType> struct Mesh
         vertices.clear();
         indices.clear();
     }
-};
-
-using Mesh3D = Mesh<Vertex3D>;
-
-/**
- * @struct FragmentInput2D
- * @brief Data passed to the CPU fragment shader stage for 2D rendering.
- */
-struct FragmentInput2D
-{
-    glm::vec2 screenPos{};
-    glm::vec2 texCoord{};
-    glm::vec4 color{1.0f};
-};
-
-/**
- * @struct FragmentInput3D
- * @brief Data passed to the CPU fragment shader stage.
- */
-struct FragmentInput3D
-{
-    glm::vec3 worldPos; //! Interpolated position for lighting calculations
-    glm::vec2 texCoord; //! Interpolated U,V texturing channels
-    glm::vec4 color;    //! Interpolated vertex colors
-    glm::vec3 normal;   //! Interpolated surface normal vector
-    float perspectiveW; //! 1/W element for perspective-correct interpolation
 };
 
 } // namespace gfx
