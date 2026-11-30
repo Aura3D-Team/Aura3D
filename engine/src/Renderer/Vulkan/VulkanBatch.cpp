@@ -51,17 +51,16 @@ void VulkanRenderer::_growBatchBuffer(AllocatedBuffer &buffer, VkDeviceSize &cap
 {
     if (needed <= capacity)
         return;
-    // Write-combined mapped memory avoids a staging copy for transient geometry. System RAM rather
-    // than device-local BAR memory: the GPU reads each byte once during the draw, while a BAR copy
-    // crosses PCIe as the CPU writes (measured 2.8x slower on a discrete GPU).
+    // Write-combined mapped memory avoids a staging copy for transient geometry. Device-local (BAR) where the
+    // device has it: a draw that fetches its vertices from system RAM waits on PCIe for every one
     constexpr VmaAllocationCreateFlags kDynamicFlags =
         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
     // Old draws retain the old buffer; only new batches use the replacement.
     auto &retired = _batchRetiredBuffers[_currentFrame];
     retired.reserve(retired.size() + 1);
     const VkDeviceSize newCapacity = std::max({needed, minimum, capacity * 2});
-    const AllocatedBuffer replacement = _memoryManager->createBuffer(newCapacity, usage, VK_SHARING_MODE_EXCLUSIVE,
-                                                                     VMA_MEMORY_USAGE_AUTO_PREFER_HOST, kDynamicFlags);
+    const AllocatedBuffer replacement = _memoryManager->createBuffer(
+        newCapacity, usage, VK_SHARING_MODE_EXCLUSIVE, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, kDynamicFlags);
     if (buffer.buffer != VK_NULL_HANDLE)
         retired.push_back(buffer);
     buffer = replacement;
