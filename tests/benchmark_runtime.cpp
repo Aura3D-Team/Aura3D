@@ -964,6 +964,64 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
                         RendererChoiceToString(renderer.getBackendType()), rendered, checked);
             return rendered == 4 ? 0 : 1;
         }
+        if (argc > 2 && std::string_view(argv[2]) == "quads")
+        {
+            //! drawQuads() on the backend's own path and on IRenderer's drawBatch() expansion must draw the same:
+            //! a red quad on the left half, the blue middle of a green|blue|blue|green texture on the right half, and
+            //! a green batch between them that has to land over the red one.
+            const RenderTargetHandle native = renderer.createRenderTarget({.width = 64, .height = 64});
+            const RenderTargetHandle expanded = renderer.createRenderTarget({.width = 64, .height = 64});
+            const TextureHandle texels = renderer.createDynamicTexture(4, 1);
+            if (!isValidHandle(native) || !isValidHandle(expanded) || !isValidHandle(texels))
+                return 1;
+            constexpr std::array<u8, 16> greenBlue{0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 255, 0, 255};
+            const std::array<gfx::Quad, 1> red{{{{0, 0}, {32, 64}, gfx::packColor({1, 0, 0, 1})}}};
+            const std::array<gfx::Quad, 1> blue{{{{32, 0}, {32, 64}, 0xFFFFFFFFu, {0x4000u, 0, 0xC000u, 0xFFFFu}}}};
+            constexpr std::array<gfx::BatchVertex, 4> green{{{{4, 4, 0}, {0, 0}, {0, 1, 0, 1}},
+                                                             {{12, 4, 0}, {1, 0}, {0, 1, 0, 1}},
+                                                             {{12, 12, 0}, {1, 1}, {0, 1, 0, 1}},
+                                                             {{4, 12, 0}, {0, 1}, {0, 1, 0, 1}}}};
+            constexpr std::array<u32, 6> greenIndices{0, 1, 2, 2, 3, 0};
+            renderer.setClearColor(0, 0, 0, 1);
+            for (u32 frame = 0; frame < 2; ++frame)
+            {
+                renderer.beginFrame();
+                if (!renderer.frameBegun())
+                    continue;
+                renderer.updateTextureRegion(texels, 0, 0, 4, 1, greenBlue.data());
+                renderer.beginRenderPass(native);
+                renderer.drawQuads(red, {});
+                renderer.drawBatch(green, greenIndices, {});
+                renderer.drawQuads(blue, texels);
+                renderer.endRenderPass();
+                renderer.beginRenderPass(expanded);
+                renderer.IRenderer::drawQuads(red, {});
+                renderer.drawBatch(green, greenIndices, {});
+                renderer.IRenderer::drawQuads(blue, texels);
+                renderer.endRenderPass();
+                renderer.endFrame();
+            }
+            std::vector<u8> pixels(usize{64} * 64 * 4), reference(pixels.size());
+            if (!renderer.readPixels(native, pixels) || !renderer.readPixels(expanded, reference))
+                return 5;
+            const auto at = [&](i32 x, i32 y)
+            {
+                return pixels.data() + (static_cast<usize>(y) * 64 + static_cast<usize>(x)) * 4;
+            };
+            usize differing = 0;
+            for (usize i = 0; i < pixels.size(); ++i)
+                differing += std::abs(int(pixels[i]) - int(reference[i])) > 1;
+            if (at(16, 32)[0] != 255 || at(16, 32)[2] != 0 || at(8, 8)[1] != 255 || at(8, 8)[0] != 0 ||
+                at(48, 32)[2] != 255 || at(48, 32)[1] != 0 || differing != 0)
+            {
+                std::fprintf(stderr, "QUADS readback: left %u,%u,%u right %u,%u,%u, %zu channels differ\n",
+                             at(16, 32)[0], at(16, 32)[1], at(16, 32)[2], at(48, 32)[0], at(48, 32)[1], at(48, 32)[2],
+                             differing);
+                return 6;
+            }
+            std::printf("QUADS backend=%s readback=ok\n", RendererChoiceToString(renderer.getBackendType()));
+            return 0;
+        }
         if (argc > 2 && std::string_view(argv[2]) == "textures")
         {
             //! TextureDesc paths: sRGB decode, a box-filtered mip chain, half floats, nearest + repeat.

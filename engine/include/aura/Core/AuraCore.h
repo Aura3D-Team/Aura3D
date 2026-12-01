@@ -11,8 +11,10 @@
  * projection, from the live backend.
  */
 
+#include <array>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <span>
 #include <vector>
 
 #include "aura/aura.h"
@@ -110,6 +112,22 @@ struct BatchVertex
     glm::vec2 texCoord;
     glm::vec4 color;
 };
+
+/// One rectangle for IRenderer::drawQuads(): 28 bytes, against the 168 drawBatch() spends on a quad.
+struct Quad
+{
+    glm::vec2 position; //! Top-left corner; lies on z = 0.
+    glm::vec2 size;
+    u32 color = 0xFFFFFFFFu;                       //! RGBA8, red in the lowest byte: see packColor().
+    std::array<u16, 4> uv{0, 0, 0xFFFFu, 0xFFFFu}; //! Unorm16 min.x, min.y, max.x, max.y of the texture.
+};
+static_assert(sizeof(Quad) == 28, "the quad shaders and attribute layouts read Quad at a 28-byte stride");
+
+/// @p color as Quad::color: each channel clamped to [0, 1] and rounded to 8 bits.
+[[nodiscard]] u32 packColor(const glm::vec4 &color) noexcept;
+
+/// Replaces @p vertices and @p indices with @p quads as drawBatch() geometry: IRenderer::drawQuads()'s fallback.
+void expandQuads(std::span<const Quad> quads, std::vector<BatchVertex> &vertices, std::vector<u32> &indices);
 
 enum class BatchSpace : u8
 {

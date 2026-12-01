@@ -50,11 +50,8 @@ void GlBatchManager::create(GlTextureManager &textures, TextureHandle fallback)
 {
     _textures = &textures;
     _fallback = fallback;
-    _program = GlShaderManager::createProgram(gl_batch_vert, gl_batch_frag);
-    _transformLoc = glGetUniformLocation(_program, "uTransform");
-    _coverageLoc = glGetUniformLocation(_program, "coverageOnly");
-    glUseProgram(_program);
-    glUniform1i(glGetUniformLocation(_program, "textureSampler"), 0);
+    createProgram(_batch, gl_batch_vert, gl_batch_frag);
+    createProgram(_quad, gl_quad_vert, gl_batch_frag);
 
     glGenVertexArrays(1, &_vao);
     glGenBuffers(1, &_vbo);
@@ -74,6 +71,70 @@ void GlBatchManager::create(GlTextureManager &textures, TextureHandle fallback)
     for (GLuint attribute : {0u, 1u, 2u})
         glEnableVertexAttribArray(attribute);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, _ebo);
+
+    //! The quad's attributes step once per instance; the shader derives its corners.
+    glGenVertexArrays(1, &_quadVao);
+    glGenBuffers(1, &_quadVbo);
+    glBindVertexArray(_quadVao);
+    glBindBuffer(GL_ARRAY_BUFFER, _quadVbo);
+    // NOLINTBEGIN(performance-no-int-to-ptr)
+    constexpr auto quadStride = static_cast<GLsizei>(sizeof(gfx::Quad));
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, quadStride,
+                          reinterpret_cast<void *>(offsetof(gfx::Quad, position)));
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, quadStride, reinterpret_cast<void *>(offsetof(gfx::Quad, size)));
+    glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, quadStride,
+                          reinterpret_cast<void *>(offsetof(gfx::Quad, color)));
+    glVertexAttribPointer(3, 4, GL_UNSIGNED_SHORT, GL_TRUE, quadStride,
+                          reinterpret_cast<void *>(offsetof(gfx::Quad, uv)));
+    // NOLINTEND(performance-no-int-to-ptr)
+    for (GLuint attribute : {0u, 1u, 2u, 3u})
+    {
+        glEnableVertexAttribArray(attribute);
+        glVertexAttribDivisor(attribute, 1);
+    }
+}
+
+void GlBatchManager::createProgram(Program &program, const char *vertex, const char *fragment)
+{
+    program.id = GlShaderManager::createProgram(vertex, fragment);
+    program.transformLoc = glGetUniformLocation(program.id, "uTransform");
+    program.coverageLoc = glGetUniformLocation(program.id, "coverageOnly");
+    glUseProgram(program.id);
+    glUniform1i(glGetUniformLocation(program.id, "textureSampler"), 0);
+}
+
+void GlBatchManager::useProgram(const Program &program)
+{
+    glUseProgram(program.id);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+}
+
+void GlBatchManager::bindTexture(Program &program, TextureHandle texture)
+{
+    const GlTextureData *data = _textures->bind(texture, 0);
+    if (!data)
+        data = _textures->bind(_fallback, 0);
+    const GLint coverage = data && data->coverageOnly ? 1 : 0;
+    if (program.coverage != coverage)
+    {
+        glUniform1i(program.coverageLoc, coverage);
+        program.coverage = coverage;
+    }
+}
+
+void GlBatchManager::drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture, const glm::mat4 &transform)
+{
+    flush();
+    useProgram(_quad);
+    glBindVertexArray(_quadVao);
+    glBindBuffer(GL_ARRAY_BUFFER, _quadVbo);
+    orphanUpload(GL_ARRAY_BUFFER, _quadBytes, std::as_bytes(quads));
+    glUniformMatrix4fv(_quad.transformLoc, 1, GL_FALSE, glm::value_ptr(transform));
+    bindTexture(_quad, texture);
+    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(quads.size()));
 }
 
 bool GlBatchManager::draw(std::span<const gfx::BatchVertex> vertices, std::span<const u32> indices,
@@ -119,11 +180,7 @@ bool GlBatchManager::flush()
 void GlBatchManager::submit(std::span<const gfx::BatchVertex> vertices, std::span<const u32> indices,
                             std::span<const Run> runs)
 {
-    glUseProgram(_program);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glDepthMask(GL_FALSE);
-    glEnable(GL_BLEND);
+    useProgram(_batch);
     glBindVertexArray(_vao);
     glBindBuffer(GL_ARRAY_BUFFER, _vbo);
     orphanUpload(GL_ARRAY_BUFFER, _vboBytes, std::as_bytes(vertices));
@@ -134,18 +191,10 @@ void GlBatchManager::submit(std::span<const gfx::BatchVertex> vertices, std::spa
     {
         if (!uploaded || *uploaded != run.transform)
         {
-            glUniformMatrix4fv(_transformLoc, 1, GL_FALSE, glm::value_ptr(run.transform));
+            glUniformMatrix4fv(_batch.transformLoc, 1, GL_FALSE, glm::value_ptr(run.transform));
             uploaded = &run.transform;
         }
-        const GlTextureData *data = _textures->bind(run.texture, 0);
-        if (!data)
-            data = _textures->bind(_fallback, 0);
-        const GLint coverage = data && data->coverageOnly ? 1 : 0;
-        if (_coverage != coverage)
-        {
-            glUniform1i(_coverageLoc, coverage);
-            _coverage = coverage;
-        }
+        bindTexture(_batch, run.texture);
         // NOLINTBEGIN(performance-no-int-to-ptr)
         glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(run.indexCount), GL_UNSIGNED_INT,
                        reinterpret_cast<void *>(usize{run.firstIndex} * sizeof(u32)));
@@ -155,16 +204,18 @@ void GlBatchManager::submit(std::span<const gfx::BatchVertex> vertices, std::spa
 
 void GlBatchManager::cleanup() noexcept
 {
-    if (_program)
-        glDeleteProgram(_program);
-    if (_vao)
-        glDeleteVertexArrays(1, &_vao);
-    for (GLuint *buffer : {&_vbo, &_ebo})
+    for (const Program *program : {&_batch, &_quad})
+        if (program->id)
+            glDeleteProgram(program->id);
+    for (GLuint *array : {&_vao, &_quadVao})
+        if (*array)
+            glDeleteVertexArrays(1, array);
+    for (GLuint *buffer : {&_vbo, &_ebo, &_quadVbo})
         if (*buffer)
             glDeleteBuffers(1, buffer);
-    _program = _vao = _vbo = _ebo = 0;
-    _vboBytes = _eboBytes = 0;
-    _coverage = -1;
+    _batch = _quad = {};
+    _vao = _vbo = _ebo = _quadVao = _quadVbo = 0;
+    _vboBytes = _eboBytes = _quadBytes = 0;
     _textures = nullptr;
     _vertices.clear();
     _indices.clear();

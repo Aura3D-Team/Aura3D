@@ -2,6 +2,19 @@
 
 All notable changes to Aura3D are documented in this file.
 
+## [0.13.0]
+
+Needs libwma 0.12.0.
+
+### Added
+
+- `IRenderer::drawQuads(quads, texture, space)` and `gfx::Quad`: rectangles and sprites as 28-byte instances, against the 168 bytes `drawBatch()` spends on a quad. Vulkan and OpenGL draw them instanced; the software and Metal backends expand them into a `drawBatch()`, as `gfx::expandQuads()`. `gfx::packColor()` packs a `glm::vec4` into `Quad::color`.
+
+### Changed
+
+- Vulkan: the batch vertex ring is in write-combined system RAM again, not device-local BAR memory. Writing 1.3 MB a frame through BAR was 7x slower; Bench's 8000-quad tier ran at 2,100 fps on it.
+- `apps/Bench` draws with `drawQuads()`, as Redixel's `draw_rect` does. `AURA_BENCH_API=opengl|software` picks the backend.
+
 ## [0.12.0]
 
 Needs libwma 0.12.0.

@@ -55,6 +55,16 @@ namespace
     return attributes;
 }
 
+[[nodiscard]] AttributeDescriptionArray<VkVertexInputAttributeDescription> quadAttributeDescriptions() noexcept
+{
+    AttributeDescriptionArray<VkVertexInputAttributeDescription> attributes{};
+    attributes[0] = {0, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(gfx::Quad, position)};
+    attributes[1] = {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(gfx::Quad, size)};
+    attributes[2] = {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(gfx::Quad, color)};
+    attributes[3] = {3, 0, VK_FORMAT_R16G16B16A16_UNORM, offsetof(gfx::Quad, uv)};
+    return attributes;
+}
+
 void declareBatchInterface(VkGraphicsPipelineManager &pipeline, u32 bindlessTextureCapacity)
 {
     pipeline.resetInterface();
@@ -279,6 +289,10 @@ void VulkanRenderer::_createResourceManagers()
     _vkBatchPipelineManager = std::make_unique<VkGraphicsPipelineManager>(vk_batch_vert, vk_batch_vert_len,
                                                                           vk_batch_frag, vk_batch_frag_len, dev);
     declareBatchInterface(*_vkBatchPipelineManager, _bindlessTextureCapacity);
+
+    _vkQuadPipelineManager = std::make_unique<VkGraphicsPipelineManager>(vk_quad_vert, vk_quad_vert_len, vk_batch_frag,
+                                                                         vk_batch_frag_len, dev);
+    declareBatchInterface(*_vkQuadPipelineManager, _bindlessTextureCapacity);
 
     _vkInstancedPipelineManager = std::make_unique<VkGraphicsPipelineManager>(
         vk_shader3d_instanced_vert, vk_shader3d_instanced_vert_len, vk_shader3d_frag, vk_shader3d_frag_len, dev);
@@ -540,6 +554,9 @@ void VulkanRenderer::_createBatchPipeline()
     _vkBatchPipelineManager->createPipeline(*_vkRenderPassManager->getRenderPass(), *_vkSwapChainManager->getExtent2D(),
                                             {batchBindingDescription()}, batchAttributeDescriptions(),
                                             MAX_ATTRIBUTE_DESCRIPTION_BATCH, options);
+    _vkQuadPipelineManager->createPipeline(*_vkRenderPassManager->getRenderPass(), *_vkSwapChainManager->getExtent2D(),
+                                           {{0, sizeof(gfx::Quad), VK_VERTEX_INPUT_RATE_INSTANCE}},
+                                           quadAttributeDescriptions(), MAX_ATTRIBUTE_DESCRIPTION_QUAD, options);
 }
 
 void VulkanRenderer::_publishTexture(TextureHandle textureHandle)
@@ -661,6 +678,7 @@ void VulkanRenderer::cleanup()
     _vkDescriptorManager.reset();
     _vkFrameBuffersManager.reset();
     _vkBatchPipelineManager.reset();
+    _vkQuadPipelineManager.reset();
     _vkInstancedPipelineManager.reset();
     _vkGraphicsPipelineManager.reset();
     _pipelineCache.reset();
@@ -1000,6 +1018,7 @@ void VulkanRenderer::_beginPass(VkRenderPass pass, VkFramebuffer framebuffer, Vk
 
     _vkGraphicsPipelineManager->selectPass(pass);
     _vkBatchPipelineManager->selectPass(pass);
+    _vkQuadPipelineManager->selectPass(pass);
     _vkInstancedPipelineManager->selectPass(pass);
     for (CustomPipeline &custom : _customPipelines)
         custom.manager->selectPass(pass);

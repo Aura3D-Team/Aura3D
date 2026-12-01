@@ -31,6 +31,26 @@ value is sRGB; convert it to linear before passing it.
 - Every `drawBatch` is one draw call: put what shares a texture and space in one pair of arrays.
 - Rebuild the arrays each frame into vectors that keep their capacity, or keep them and draw them in `World` space under a transform: `setTransform({model, view, projection})`.
 
+## Quads
+
+Rectangles and sprites, one 28-byte instance each instead of four vertices and
+six indices. Same pipeline state, order and texture rules as `drawBatch`.
+
+```cpp
+std::vector<gfx::Quad> quads;
+quads.push_back({{10, 10}, {100, 50}, gfx::packColor({1, 0.5f, 0, 1})});        // solid
+quads.push_back({{10, 70}, {32, 32}, 0xFFFFFFFFu, {0, 0, 0x8000u, 0xFFFFu}});  // left half of the texture
+r.drawQuads(quads, spriteSheet);
+```
+
+| Field | |
+|---|---|
+| `color` | RGBA8, red in the lowest byte: 8 bits per linear channel, so dark gradients band where `drawBatch` does not. |
+| `uv` | Unorm16 `min.x, min.y, max.x, max.y`; the default is the whole texture. |
+
+- Quads lie on `z = 0`; for depth or rotation, use `drawBatch`.
+- Vulkan and OpenGL draw them instanced. The software and Metal backends expand them into a `drawBatch`.
+
 ## Text
 
 Text is drawn by AuraUI (`AURA_ENABLE_UI`, on by default). A `ui::UIView` owns

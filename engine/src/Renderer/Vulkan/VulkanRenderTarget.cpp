@@ -24,6 +24,7 @@ VkRenderPass VulkanRenderer::_targetRenderPass(VkFormat colour, bool depth)
 
     _vkGraphicsPipelineManager->addVariant(pass, colourCount);
     _vkBatchPipelineManager->addVariant(pass, colourCount);
+    _vkQuadPipelineManager->addVariant(pass, colourCount);
     _vkInstancedPipelineManager->addVariant(pass, colourCount);
     for (CustomPipeline &custom : _customPipelines)
         custom.manager->addVariant(pass, colourCount);

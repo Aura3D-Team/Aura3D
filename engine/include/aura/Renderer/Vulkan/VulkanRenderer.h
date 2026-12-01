@@ -111,6 +111,8 @@ class VulkanRenderer : public IRenderer
     void drawMeshInstanced(MeshHandle mesh, MaterialHandle material, std::span<const glm::mat4> models) override;
     void drawBatch(std::span<const gfx::BatchVertex> vertices, std::span<const u32> indices, TextureHandle texture,
                    gfx::BatchSpace space = gfx::BatchSpace::Screen) override;
+    void drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture,
+                   gfx::BatchSpace space = gfx::BatchSpace::Screen) override;
     [[nodiscard]] glm::uvec2 renderTargetSize() const noexcept override;
 
     RendererChoice getBackendType() const override;
@@ -192,6 +194,9 @@ class VulkanRenderer : public IRenderer
     [[nodiscard]] SceneBindings _sceneBindings() const;
 
     void _createBatchPipeline();
+    //! drawBatch() and drawQuads() share the bindless set, push constants and the vertex ring bound at 0.
+    [[nodiscard]] bool _canDrawBatch() const noexcept;
+    void _bindBatch(VkGraphicsPipelineManager &manager, TextureHandle texture, gfx::BatchSpace space);
 
     //! Appends a batch to this frame's mapped buffers; returns its first vertex and index, or nullopt.
     [[nodiscard]] std::optional<std::pair<u32, u32>> _uploadBatch(std::span<const gfx::BatchVertex> vertices,
@@ -205,8 +210,9 @@ class VulkanRenderer : public IRenderer
     void _growBatchBuffer(AllocatedBuffer &buffer, VkDeviceSize &capacity, VkDeviceSize needed, VkDeviceSize minimum,
                           VkBufferUsageFlags usage);
     //! Writes @p instances (instance data, or vertices for _updateVertexBuffer() to copy) into this frame's batch
-    //! vertex ring; returns their offset, or nullopt.
-    [[nodiscard]] std::optional<VkDeviceSize> _uploadTransient(std::span<const std::byte> instances);
+    //! vertex ring at a multiple of @p alignment; returns their offset, or nullopt.
+    [[nodiscard]] std::optional<VkDeviceSize> _uploadTransient(std::span<const std::byte> instances,
+                                                               VkDeviceSize alignment = 16);
     //! The batch vertex ring is drawn from and, for _updateVertexBuffer(), copied from.
     static constexpr VkBufferUsageFlags kVertexRingUsage =
         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -232,6 +238,8 @@ class VulkanRenderer : public IRenderer
     std::unique_ptr<aura3d::vk::VkRenderSyncManager> _vkRenderSyncManager;
 
     std::unique_ptr<aura3d::vk::VkGraphicsPipelineManager> _vkBatchPipelineManager;
+    //! drawQuads(): the batch interface, one gfx::Quad per instance expanded by the vertex shader.
+    std::unique_ptr<aura3d::vk::VkGraphicsPipelineManager> _vkQuadPipelineManager;
     //! The scene pipeline's interface, with the model per instance: see drawMeshInstanced().
     std::unique_ptr<aura3d::vk::VkGraphicsPipelineManager> _vkInstancedPipelineManager;
     std::vector<InstanceData> _instanceScratch;

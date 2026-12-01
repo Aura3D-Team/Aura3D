@@ -837,5 +837,15 @@ void OpenGLRenderer::drawBatch(std::span<const gfx::BatchVertex> vertices, std::
         _leaveSceneState();
 }
 
+void OpenGLRenderer::drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture, gfx::BatchSpace space)
+{
+    AURA_FRAME_SCOPE(space == gfx::BatchSpace::Screen ? FramePhase::RecordOverlay : FramePhase::RecordScene);
+
+    if (!_batchMgr || quads.empty())
+        return;
+    _batchMgr->drawQuads(quads, texture, _passFlip() * batchTransform(space));
+    _leaveSceneState();
+}
+
 } // namespace gl
 } // namespace aura3d

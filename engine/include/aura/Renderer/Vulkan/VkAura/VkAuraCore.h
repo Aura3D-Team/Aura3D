@@ -14,6 +14,7 @@
 #include "aura/Renderer/PipelineState.h"
 
 #define MAX_ATTRIBUTE_DESCRIPTION_BATCH 3
+#define MAX_ATTRIBUTE_DESCRIPTION_QUAD 4
 #define MAX_ATTRIBUTE_DESCRIPTION_3D 4
 //! drawMeshInstanced()'s pipeline: the four per-vertex inputs plus a model and a normal matrix per instance.
 #define MAX_ATTRIBUTE_DESCRIPTION_INSTANCED 11

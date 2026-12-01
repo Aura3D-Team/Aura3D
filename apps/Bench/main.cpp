@@ -189,6 +189,9 @@ int main(int argc, char **argv)
         .set(setting::presentFpsLimit, 0)
         .set(setting::audioBackend, wma::AudioBackend::Null)
         .set(setting::loggingLevel, ink::LogLevel::INFO);
+    // AURA_BENCH_API=opengl|software measures drawQuads()'s other paths.
+    if (const char *api = std::getenv("AURA_BENCH_API"))
+        config.set(setting::rendererApi, std::string{api});
     wma::WindowBackend backend{};
     if (const char *window = std::getenv("AURA_BENCH_WINDOW"); window && WindowBackendFromString(window, backend))
         config.set(setting::windowBackend, backend);
@@ -201,8 +204,7 @@ int main(int argc, char **argv)
     std::vector<double> samples;
     samples.reserve(kSampleCapacity);
     constexpr std::size_t kMaxQuads = 8000;
-    std::vector<gfx::BatchVertex> vertices(kMaxQuads * 4);
-    std::vector<u32> indices(kMaxQuads * 6);
+    std::vector<gfx::Quad> quadBuffer(kMaxQuads);
     std::size_t step = 0;
     bool stepStarted = false;
     Clock::time_point stepStart{}, last = Clock::now();
@@ -218,21 +220,13 @@ int main(int argc, char **argv)
             const int quads = kTiers[schedule[step]].quads;
             constexpr int kCols = 80;
             constexpr float kCell = 16.0f;
-            constexpr glm::vec4 kColor{0.9f, 0.4f, 0.2f, 1.0f};
+            const u32 color = gfx::packColor({0.9f, 0.4f, 0.2f, 1.0f});
             for (int i = 0; i < quads; ++i)
             {
                 const int col = i % kCols;
                 const int row = i / kCols;
-                const glm::vec2 o{static_cast<float>(col) * kCell, static_cast<float>(row) * kCell};
-                const glm::vec2 e = o + glm::vec2{kCell - 2.0f};
-                gfx::BatchVertex *v = &vertices[static_cast<std::size_t>(i) * 4];
-                v[0] = {{o, 0.0f}, {}, kColor};
-                v[1] = {{e.x, o.y, 0.0f}, {}, kColor};
-                v[2] = {{e, 0.0f}, {}, kColor};
-                v[3] = {{o.x, e.y, 0.0f}, {}, kColor};
-                const auto b = static_cast<u32>(i * 4);
-                u32 *q = &indices[static_cast<std::size_t>(i) * 6];
-                q[0] = b, q[1] = b + 1, q[2] = b + 2, q[3] = b + 2, q[4] = b + 3, q[5] = b;
+                quadBuffer[static_cast<std::size_t>(i)] = {
+                    {static_cast<float>(col) * kCell, static_cast<float>(row) * kCell}, glm::vec2{kCell - 2.0f}, color};
             }
             if (!renderer.beginRenderPass())
             {
@@ -244,8 +238,7 @@ int main(int argc, char **argv)
                 last = Clock::now();
                 return;
             }
-            renderer.drawBatch(std::span{vertices}.first(static_cast<std::size_t>(quads) * 4),
-                               std::span{indices}.first(static_cast<std::size_t>(quads) * 6), {});
+            renderer.drawQuads(std::span{quadBuffer}.first(static_cast<std::size_t>(quads)), {});
             renderer.endRenderPass();
 
             const Clock::time_point now = Clock::now();

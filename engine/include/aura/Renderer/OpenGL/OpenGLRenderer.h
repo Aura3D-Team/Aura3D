@@ -76,6 +76,8 @@ class OpenGLRenderer : public IRenderer
     void draw(u32 vertexCount, u32 instanceCount = 1) override;
     void drawBatch(std::span<const gfx::BatchVertex> vertices, std::span<const u32> indices, TextureHandle texture,
                    gfx::BatchSpace space = gfx::BatchSpace::Screen) override;
+    void drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture,
+                   gfx::BatchSpace space = gfx::BatchSpace::Screen) override;
     [[nodiscard]] glm::uvec2 renderTargetSize() const noexcept override;
 #ifdef AURA_PROFILE_FRAME
     [[nodiscard]] GpuTimingStats gpuTiming() const noexcept override;

@@ -561,6 +561,11 @@ class IRenderer
     virtual void drawBatch(std::span<const gfx::BatchVertex> vertices, std::span<const u32> indices,
                            TextureHandle texture, gfx::BatchSpace space = gfx::BatchSpace::Screen) = 0;
 
+    /// drawBatch() for rectangles, one instance each: same pipeline state, ordering and texture rules.
+    /// Backends without an instanced path expand the quads into a drawBatch().
+    virtual void drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture,
+                           gfx::BatchSpace space = gfx::BatchSpace::Screen);
+
     /// Size of the render target in the pixels screen-space batches and line widths use.
     /// Backends report their live target; the base returns the window size it was built with.
     [[nodiscard]] virtual glm::uvec2 renderTargetSize() const noexcept;
@@ -766,6 +771,8 @@ class IRenderer
 
     std::vector<MeshRecord> _meshes;  //! Mesh registry; handle == index + 1
     std::vector<DrawItem> _instanceItems; //! drawMeshInstanced()'s scratch, kept so a frame does not allocate
+    std::vector<gfx::BatchVertex> _quadVertices; //! drawQuads()' scratch, likewise
+    std::vector<u32> _quadIndices;
     std::vector<Material> _materials; //! Material registry; handle == index + 1
     std::vector<gfx::Light> _lights{gfx::Light{}, gfx::Light{.type = gfx::LightType::Ambient, .intensity = 0.15f}};
     //! The directional and punctual lights packed for a shader.
