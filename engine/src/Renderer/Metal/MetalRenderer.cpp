@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <functional>
 
 #include "aura/Core/AuraException/AuraException.h"
 #include "aura/Core/AuraMath.h"
@@ -107,7 +108,7 @@ void MetalRenderer::_createWindow(const char *title, const wma::WindowBackend &w
 
 void MetalRenderer::_createPipelines()
 {
-    _buildPipelines(kColorFormat, kDepthFormat, _scenePipeline, _batchPipeline, _instancedPipeline);
+    _buildPipelines(kColorFormat, kDepthFormat, _scenePipeline, _batchPipeline, _quadPipeline, _instancedPipeline);
 }
 
 bool MetalRenderer::reloadShaders(const std::filesystem::path &directory)
@@ -148,15 +149,16 @@ bool MetalRenderer::reloadShaders(const std::filesystem::path &directory)
         return false;
     }
     std::swap(library, _shaderLibrary);
-    std::unique_ptr<MtlPipelineManager> scene, batch, instanced;
-    std::vector<std::array<std::unique_ptr<MtlPipelineManager>, 3>> targets(_targetPipelines.size());
+    std::unique_ptr<MtlPipelineManager> scene, batch, quad, instanced;
+    std::vector<std::array<std::unique_ptr<MtlPipelineManager>, 4>> targets(_targetPipelines.size());
     try
     {
-        _buildPipelines(kColorFormat, kDepthFormat, scene, batch, instanced);
+        _buildPipelines(kColorFormat, kDepthFormat, scene, batch, quad, instanced);
         for (usize i = 0; i < targets.size(); ++i)
         {
             const MTL::PixelFormat depth = _targetPipelines[i].depth ? kDepthFormat : MTL::PixelFormatInvalid;
-            _buildPipelines(_targetPipelines[i].colour, depth, targets[i][0], targets[i][1], targets[i][2]);
+            _buildPipelines(_targetPipelines[i].colour, depth, targets[i][0], targets[i][1], targets[i][2],
+                            targets[i][3]);
         }
     }
     catch (const std::exception &failure)
@@ -167,15 +169,17 @@ bool MetalRenderer::reloadShaders(const std::filesystem::path &directory)
     }
     _scenePipeline = std::move(scene);
     _batchPipeline = std::move(batch);
+    _quadPipeline = std::move(quad);
     _instancedPipeline = std::move(instanced);
     //! In place: render targets point at these entries.
     for (usize i = 0; i < targets.size(); ++i)
     {
         _targetPipelines[i].scene = std::move(targets[i][0]);
         _targetPipelines[i].batch = std::move(targets[i][1]);
-        _targetPipelines[i].instanced = std::move(targets[i][2]);
+        _targetPipelines[i].quad = std::move(targets[i][2]);
+        _targetPipelines[i].instanced = std::move(targets[i][3]);
     }
-    _activeScene = _activeBatch = _activeInstanced = nullptr;
+    _activeScene = _activeBatch = _activeQuad = _activeInstanced = nullptr;
     _boundPipeline = nullptr;
     return true;
 }
@@ -195,6 +199,7 @@ NS::SharedPtr<MTL::Texture> MetalRenderer::_newDepthTexture(u32 width, u32 heigh
 void MetalRenderer::_buildPipelines(MTL::PixelFormat colour, MTL::PixelFormat depth,
                                     std::unique_ptr<MtlPipelineManager> &scene,
                                     std::unique_ptr<MtlPipelineManager> &batch,
+                                    std::unique_ptr<MtlPipelineManager> &quad,
                                     std::unique_ptr<MtlPipelineManager> &instanced) const
 {
     MtlPipelineManager::Options sceneOptions;
@@ -218,6 +223,9 @@ void MetalRenderer::_buildPipelines(MTL::PixelFormat colour, MTL::PixelFormat de
     batchOptions.colorFormat = colour;
     batchOptions.depthFormat = depth;
     batch = std::make_unique<MtlPipelineManager>(_deviceManager->getDevice(), *_shaderLibrary, batchOptions);
+    batchOptions.vertexFunction = kVertexFunctionQuad;
+    batchOptions.label = "Aura3D quads";
+    quad = std::make_unique<MtlPipelineManager>(_deviceManager->getDevice(), *_shaderLibrary, batchOptions);
 }
 
 MetalRenderer::TargetPipelines &MetalRenderer::_pipelinesFor(MTL::PixelFormat colour, bool depth)
@@ -228,7 +236,8 @@ MetalRenderer::TargetPipelines &MetalRenderer::_pipelinesFor(MTL::PixelFormat co
     TargetPipelines &built = _targetPipelines.emplace_back();
     built.colour = colour;
     built.depth = depth;
-    _buildPipelines(colour, depth ? kDepthFormat : MTL::PixelFormatInvalid, built.scene, built.batch, built.instanced);
+    _buildPipelines(colour, depth ? kDepthFormat : MTL::PixelFormatInvalid, built.scene, built.batch, built.quad,
+                    built.instanced);
     return built;
 }
 
@@ -322,6 +331,7 @@ bool MetalRenderer::_openRenderPass(RenderTargetHandle target)
     }
     _activeScene = chosen.pipelines->scene.get();
     _activeBatch = chosen.pipelines->batch.get();
+    _activeQuad = chosen.pipelines->quad.get();
     _activeInstanced = chosen.pipelines->instanced.get();
     _boundPipeline = nullptr;
     _usePipeline(_activeScene);
@@ -454,13 +464,14 @@ void MetalRenderer::cleanup()
      * the drawable manager references the layer, and the layer references the
      * window that wma owns.
      */
-    _activeScene = _activeBatch = _activeInstanced = nullptr;
+    _activeScene = _activeBatch = _activeQuad = _activeInstanced = nullptr;
     _buffers.clear();
     _kernels.clear();
     _customPipelines.clear();
     _instancedPipeline.reset();
     _renderTargets.clear();
     _targetPipelines.clear();
+    _quadPipeline.reset();
     _batchPipeline.reset();
     _scenePipeline.reset();
     _textureManager.reset();
@@ -664,6 +675,7 @@ void MetalRenderer::_openRenderPass()
      */
     _activeScene = _scenePipeline.get();
     _activeBatch = _batchPipeline.get();
+    _activeQuad = _quadPipeline.get();
     _activeInstanced = _instancedPipeline.get();
     _boundPipeline = nullptr;
     _usePipeline(_activeScene);
@@ -1342,14 +1354,70 @@ void MetalRenderer::drawBatch(std::span<const gfx::BatchVertex> vertices, std::s
     _batchVertexUsed[_currentFrame] = vertexOffset + vertices.size_bytes();
     _batchIndexUsed[_currentFrame] = indexOffset + indices.size_bytes();
 
+    _bindBatch(_activeBatch, vertexOffset, texture, space);
+    _encoder->drawIndexedPrimitives(MTL::PrimitiveTypeTriangle, static_cast<NS::UInteger>(indices.size()),
+                                    MTL::IndexTypeUInt32, indexBuffer, static_cast<NS::UInteger>(indexOffset));
+}
+
+void MetalRenderer::_bindBatch(MtlPipelineManager *pipeline, size_t vertexOffset, TextureHandle texture,
+                               gfx::BatchSpace space)
+{
     const BatchUniforms batch{batchTransform(space)};
-    _usePipeline(_activeBatch);
-    _encoder->setVertexBuffer(vertexBuffer, vertexOffset, kVertexGeometrySlot);
+    _usePipeline(pipeline);
+    _encoder->setVertexBuffer(_batchVertexBuffers[_currentFrame].get(), vertexOffset, kVertexGeometrySlot);
     _encoder->setVertexBytes(&batch, sizeof(batch), kVertexUniformSlot);
     _encoder->setFragmentTexture(_resolveSampledTexture(texture), kFragmentAlbedoSlot);
     _encoder->setFragmentSamplerState(_textureManager->samplerFor(texture), kFragmentAlbedoSlot);
-    _encoder->drawIndexedPrimitives(MTL::PrimitiveTypeTriangle, static_cast<NS::UInteger>(indices.size()),
-                                    MTL::IndexTypeUInt32, indexBuffer, static_cast<NS::UInteger>(indexOffset));
+}
+
+std::span<gfx::Quad> MetalRenderer::allocateQuads(usize count)
+{
+    //! The ring is shared memory the CPU writes in place; a frame without a pass has no ring to hand out.
+    if (_recordState != RecordState::InPass || count == 0)
+        return IRenderer::allocateQuads(count);
+
+    const u32 frame = _currentFrame;
+    const size_t offset = _batchVertexUsed[frame];
+    const size_t bytes = count * sizeof(gfx::Quad);
+    if (!_ensureBatchCapacity(offset + bytes, _batchIndexUsed[frame]))
+        return IRenderer::allocateQuads(count);
+
+    _batchVertexUsed[frame] = offset + bytes;
+    auto *first = reinterpret_cast<gfx::Quad *>(static_cast<u8 *>(_batchVertexBuffers[frame]->contents()) + offset);
+    return {first, count};
+}
+
+void MetalRenderer::drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture, gfx::BatchSpace space)
+{
+    AURA_FRAME_SCOPE(space == gfx::BatchSpace::Screen ? FramePhase::RecordOverlay : FramePhase::RecordScene);
+
+    if (_recordState != RecordState::InPass || !_activeQuad || quads.empty())
+        return;
+
+    const u32 frame = _currentFrame;
+    MTL::Buffer *ring = _batchVertexBuffers[frame].get();
+    const auto *base = ring ? static_cast<const std::byte *>(ring->contents()) : nullptr;
+    const auto *data = reinterpret_cast<const std::byte *>(quads.data());
+
+    //! Quads from allocateQuads() are already in the ring; anything else is copied in.
+    //! std::less_equal: a total order even over pointers into different objects.
+    const std::less_equal<const std::byte *> notAfter;
+    size_t offset = 0;
+    if (base && notAfter(base, data) && notAfter(data + quads.size_bytes(), base + _batchVertexUsed[frame]))
+        offset = static_cast<size_t>(data - base);
+    else
+    {
+        offset = _batchVertexUsed[frame];
+        if (!_ensureBatchCapacity(offset + quads.size_bytes(), _batchIndexUsed[frame]))
+            return;
+        std::memcpy(static_cast<u8 *>(_batchVertexBuffers[frame]->contents()) + offset, quads.data(),
+                    quads.size_bytes());
+        _batchVertexUsed[frame] = offset + quads.size_bytes();
+    }
+
+    _bindBatch(_activeQuad, offset, texture, space);
+    _encoder->drawPrimitives(MTL::PrimitiveTypeTriangle, static_cast<NS::UInteger>(0), static_cast<NS::UInteger>(6),
+                             static_cast<NS::UInteger>(quads.size()));
 }
 
 } // namespace mtl

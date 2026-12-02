@@ -8,12 +8,16 @@ Needs libwma 0.12.0.
 
 ### Added
 
-- `IRenderer::drawQuads(quads, texture, space)` and `gfx::Quad`: rectangles and sprites as 28-byte instances, against the 168 bytes `drawBatch()` spends on a quad. Vulkan and OpenGL draw them instanced; the software and Metal backends expand them into a `drawBatch()`, as `gfx::expandQuads()`. `gfx::packColor()` packs a `glm::vec4` into `Quad::color`.
+- `IRenderer::drawQuads(quads, texture, space)` and `gfx::Quad`: rectangles and sprites as 24-byte instances, against the 168 bytes `drawBatch()` spends on a quad. Vulkan, OpenGL and Metal draw them instanced; the software backend expands them into a `drawBatch()`, as `gfx::expandQuads()`. The Metal path was written without a Mac to build it on: run `benchmark_runtime metal quads` before trusting it. `gfx::packColor()` stores a linear colour as sRGB8, `gfx::packSize()` a size as two f16, `gfx::packUv()` a texture rectangle with every texel edge of a power-of-two texture exact.
+- `IRenderer::allocateQuads(count)`: quads written straight into the frame's vertex ring on Vulkan, which `drawQuads()` then draws without a copy on Vulkan and Metal.
 
 ### Changed
 
 - Vulkan: the batch vertex ring is in write-combined system RAM again, not device-local BAR memory. Writing 1.3 MB a frame through BAR was 7x slower; Bench's 8000-quad tier ran at 2,100 fps on it.
 - `apps/Bench` draws with `drawQuads()`, as Redixel's `draw_rect` does. `AURA_BENCH_API=opengl|software` picks the backend.
+- AuraUI draws through `drawQuads()`: 24 bytes a quad, against four vertices and a re-sent index buffer. Every widget, glyph and icon was already a quad; colours are packed once per command, and a quad past 2048 device pixels goes out as two so its size stays exact.
+- Sandbox's sprite and OrgLogo's orb are `drawQuads()` quads. OrgLogo's stars and meteors rotate, so they stay `drawBatch()` geometry.
+- `tests/benchmark_runtime <api> ...` fails (exit 8) when the engine fell back to another backend, instead of passing on it.
 
 ## [0.12.0]
 

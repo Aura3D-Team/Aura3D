@@ -281,6 +281,37 @@ void roundedFillsHaveNoSeams()
     AURA_CHECK(outlined, "an outlined rounded fill covers its inside completely");
 }
 
+void wideQuadsStayExact()
+{
+    //! Quad sizes are f16, exact for whole pixels only to 2048: a wider fill is split, and the pieces must meet.
+    bool exact = true;
+    usize quads = 0;
+    for (const f32 scale : {1.0f, 1.5f})
+    {
+        AtlasTextShaper shaper{TextShaperDesc{}};
+        DrawList list;
+        list.begin(Rect::fromSize({}, {3000.0f, 8.0f}));
+        list.fillRect(Rect::fromSize({1.0f, 2.0f}, {2997.0f, 4.0f}), {1, 1, 1, 1});
+        CaptureRenderer renderer;
+        DrawListRenderer backend(renderer, shaper);
+        backend.build(list, scale);
+        backend.submit();
+        quads = std::max(quads, backend.quadCount());
+
+        const auto width = u32(std::lround(3000.0f * scale));
+        const auto height = u32(std::lround(8.0f * scale));
+        const auto image = renderer.rasterize(width, height, glm::vec3{0.0f});
+        for (u32 y = 0; y < height; ++y)
+            for (u32 x = 0; x < width; ++x)
+            {
+                const glm::vec2 p = (glm::vec2{x, y} + 0.5f) / scale;
+                const bool inside = p.x > 1.0f && p.x < 2998.0f && p.y > 2.0f && p.y < 6.0f;
+                exact &= inside ? image[usize(y) * width + x].r > 0.999f : image[usize(y) * width + x].r < 0.001f;
+            }
+    }
+    AURA_CHECK(exact && quads >= 2, "a fill wider than 2048 device pixels is split, and its pieces cover it exactly");
+}
+
 void textStaysCrisp()
 {
     bool crisp = true;
@@ -395,6 +426,7 @@ int main()
 {
     fontSizeCoverageBudget();
     roundedFillsHaveNoSeams();
+    wideQuadsStayExact();
     textStaysCrisp();
     if (const char *dump = std::getenv("AURA_UI_CAPTURE_DIR"))
         for (const f32 scale : {1.0f, 1.25f, 2.0f})

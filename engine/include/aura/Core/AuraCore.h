@@ -113,18 +113,25 @@ struct BatchVertex
     glm::vec4 color;
 };
 
-/// One rectangle for IRenderer::drawQuads(): 28 bytes, against the 168 drawBatch() spends on a quad.
+/// One rectangle for IRenderer::drawQuads(): 24 bytes, against the 168 drawBatch() spends on a quad.
 struct Quad
 {
-    glm::vec2 position; //! Top-left corner; lies on z = 0.
-    glm::vec2 size;
-    u32 color = 0xFFFFFFFFu;                       //! RGBA8, red in the lowest byte: see packColor().
-    std::array<u16, 4> uv{0, 0, 0xFFFFu, 0xFFFFu}; //! Unorm16 min.x, min.y, max.x, max.y of the texture.
+    glm::vec2 position;                            //! Top-left corner; lies on z = 0.
+    u32 size = 0;                                  //! Width and height as f16, width low: see packSize().
+    u32 color = 0xFFFFFFFFu;                       //! sRGB8 RGB and linear alpha, red low: see packColor().
+    std::array<u16, 4> uv{0, 0, 0xFFFFu, 0xFFFFu}; //! min.x, min.y, max.x, max.y of the texture: see packUv().
 };
-static_assert(sizeof(Quad) == 28, "the quad shaders and attribute layouts read Quad at a 28-byte stride");
+static_assert(sizeof(Quad) == 24, "the quad shaders and attribute layouts read Quad at a 24-byte stride");
 
-/// @p color as Quad::color: each channel clamped to [0, 1] and rounded to 8 bits.
+/// Linear @p color as Quad::color: RGB encoded to sRGB, so dark shades keep their precision; alpha stays linear.
 [[nodiscard]] u32 packColor(const glm::vec4 &color) noexcept;
+
+/// @p size as Quad::size. Whole sizes are exact to 2048, then step by 2 to 4096; fractions keep 11 bits.
+[[nodiscard]] u32 packSize(glm::vec2 size) noexcept;
+
+/// The texture rectangle from @p min to @p max as Quad::uv, clamped to [0, 1]. Stored as u16 / 65536 with 65535
+/// standing for 1, so every texel edge of a power-of-two texture is exact.
+[[nodiscard]] std::array<u16, 4> packUv(glm::vec2 min, glm::vec2 max) noexcept;
 
 /// Replaces @p vertices and @p indices with @p quads as drawBatch() geometry: IRenderer::drawQuads()'s fallback.
 void expandQuads(std::span<const Quad> quads, std::vector<BatchVertex> &vertices, std::vector<u32> &indices);

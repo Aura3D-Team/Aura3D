@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -131,6 +132,19 @@ int main(int argc, char **argv)
         }
         Engine engine(config);
         auto &renderer = engine.renderer();
+        //! A backend that cannot start falls back to another; a run that named one must not pass on a different one.
+        const auto lower = [](unsigned char c)
+        {
+            return std::tolower(c);
+        };
+        if (const std::string_view requested{argv[1]};
+            requested != "auto" &&
+            !std::ranges::equal(requested, std::string_view{RendererChoiceToString(renderer.getBackendType())}, {},
+                                lower, lower))
+        {
+            std::fprintf(stderr, "asked for %s, got %s\n", argv[1], RendererChoiceToString(renderer.getBackendType()));
+            return 8;
+        }
         if (argc > 2 && std::string_view(argv[2]) == "primitives")
         {
             struct Probe
@@ -968,15 +982,23 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
         {
             //! drawQuads() on the backend's own path and on IRenderer's drawBatch() expansion must draw the same:
             //! a red quad on the left half, the blue middle of a green|blue|blue|green texture on the right half, and
-            //! a green batch between them that has to land over the red one.
+            //! a green batch between them that has to land over the red one, and a dark sRGB (24, 24, 30) swatch that
+            //! must survive Quad::color's 8 bits. The native red quad is written through allocateQuads().
             const RenderTargetHandle native = renderer.createRenderTarget({.width = 64, .height = 64});
             const RenderTargetHandle expanded = renderer.createRenderTarget({.width = 64, .height = 64});
             const TextureHandle texels = renderer.createDynamicTexture(4, 1);
             if (!isValidHandle(native) || !isValidHandle(expanded) || !isValidHandle(texels))
                 return 1;
             constexpr std::array<u8, 16> greenBlue{0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 255, 0, 255};
-            const std::array<gfx::Quad, 1> red{{{{0, 0}, {32, 64}, gfx::packColor({1, 0, 0, 1})}}};
-            const std::array<gfx::Quad, 1> blue{{{{32, 0}, {32, 64}, 0xFFFFFFFFu, {0x4000u, 0, 0xC000u, 0xFFFFu}}}};
+            const std::array<gfx::Quad, 1> red{{{{0, 0}, gfx::packSize({32, 64}), gfx::packColor({1, 0, 0, 1})}}};
+            const std::array<gfx::Quad, 1> blue{
+                {{{32, 0}, gfx::packSize({32, 64}), 0xFFFFFFFFu, gfx::packUv({0.25f, 0}, {0.75f, 1})}}};
+            const auto linear = [](f32 srgb)
+            {
+                return std::pow((srgb / 255.0f + 0.055f) / 1.055f, 2.4f);
+            };
+            const std::array<gfx::Quad, 1> dark{
+                {{{16, 40}, gfx::packSize({8, 8}), gfx::packColor({linear(24), linear(24), linear(30), 1})}}};
             constexpr std::array<gfx::BatchVertex, 4> green{{{{4, 4, 0}, {0, 0}, {0, 1, 0, 1}},
                                                              {{12, 4, 0}, {1, 0}, {0, 1, 0, 1}},
                                                              {{12, 12, 0}, {1, 1}, {0, 1, 0, 1}},
@@ -990,14 +1012,18 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
                     continue;
                 renderer.updateTextureRegion(texels, 0, 0, 4, 1, greenBlue.data());
                 renderer.beginRenderPass(native);
-                renderer.drawQuads(red, {});
+                const std::span<gfx::Quad> written = renderer.allocateQuads(1);
+                written[0] = red[0];
+                renderer.drawQuads(written, {});
                 renderer.drawBatch(green, greenIndices, {});
                 renderer.drawQuads(blue, texels);
+                renderer.drawQuads(dark, {});
                 renderer.endRenderPass();
                 renderer.beginRenderPass(expanded);
                 renderer.IRenderer::drawQuads(red, {});
                 renderer.drawBatch(green, greenIndices, {});
                 renderer.IRenderer::drawQuads(blue, texels);
+                renderer.IRenderer::drawQuads(dark, {});
                 renderer.endRenderPass();
                 renderer.endFrame();
             }
@@ -1011,12 +1037,18 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
             usize differing = 0;
             for (usize i = 0; i < pixels.size(); ++i)
                 differing += std::abs(int(pixels[i]) - int(reference[i])) > 1;
-            if (at(16, 32)[0] != 255 || at(16, 32)[2] != 0 || at(8, 8)[1] != 255 || at(8, 8)[0] != 0 ||
-                at(48, 32)[2] != 255 || at(48, 32)[1] != 0 || differing != 0)
+            const auto near = [](const u8 *pixel, std::array<int, 3> expected)
             {
-                std::fprintf(stderr, "QUADS readback: left %u,%u,%u right %u,%u,%u, %zu channels differ\n",
+                return std::abs(pixel[0] - expected[0]) <= 1 && std::abs(pixel[1] - expected[1]) <= 1 &&
+                       std::abs(pixel[2] - expected[2]) <= 1;
+            };
+            if (!near(at(16, 32), {255, 0, 0}) || !near(at(8, 8), {0, 255, 0}) || !near(at(48, 32), {0, 0, 255}) ||
+                !near(at(20, 44), {24, 24, 30}) || differing != 0)
+            {
+                std::fprintf(stderr,
+                             "QUADS readback: left %u,%u,%u right %u,%u,%u dark %u,%u,%u, %zu channels differ\n",
                              at(16, 32)[0], at(16, 32)[1], at(16, 32)[2], at(48, 32)[0], at(48, 32)[1], at(48, 32)[2],
-                             differing);
+                             at(20, 44)[0], at(20, 44)[1], at(20, 44)[2], differing);
                 return 6;
             }
             std::printf("QUADS backend=%s readback=ok\n", RendererChoiceToString(renderer.getBackendType()));

@@ -248,7 +248,7 @@ icon::triangle(out, *shaper(), box, icon::Direction::Down, style.text);
 area of the shape inside each texel — the polygon clipped against the texel's
 square, then the shoelace area of what survives. Not a point sample and not
 supersampling, so a diagonal edge is as smooth as the arithmetic allows.
-Everything after that is one textured quad, tinted by the vertex colour, in the
+Everything after that is one textured quad, tinted by the quad colour, in the
 same batch as the text beside it. An icon therefore costs no new draw call, no
 new command type and no backend case.
 
@@ -573,7 +573,7 @@ while its exit still draws, is not in the tree; neither is a tooltip, whose text
 
 Layout is in logical pixels at every scale: a 48-unit button is 48 units on a
 200% display. Only two things use the ratio — the shaper rasterizes at
-`pixelSize * scale`, and the backend multiplies vertex positions by it.
+`pixelSize * scale`, and the backend multiplies quad positions by it.
 `UIView` sets it to the framebuffer-to-window ratio times
 `IWindowManager::getContentScale()`, and sizes the tree to the window over the
 content scale, so an Android phone at 2.625x gets a 411-unit-wide tree and

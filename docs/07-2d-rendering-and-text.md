@@ -33,28 +33,38 @@ value is sRGB; convert it to linear before passing it.
 
 ## Quads
 
-Rectangles and sprites, one 28-byte instance each instead of four vertices and
+Rectangles and sprites, one 24-byte instance each instead of four vertices and
 six indices. Same pipeline state, order and texture rules as `drawBatch`.
 
 ```cpp
-std::vector<gfx::Quad> quads;
-quads.push_back({{10, 10}, {100, 50}, gfx::packColor({1, 0.5f, 0, 1})});        // solid
-quads.push_back({{10, 70}, {32, 32}, 0xFFFFFFFFu, {0, 0, 0x8000u, 0xFFFFu}});  // left half of the texture
+const std::array<gfx::Quad, 2> quads{{
+    {{10, 10}, gfx::packSize({100, 50}), gfx::packColor({1, 0.5f, 0, 1})},           // solid
+    {{10, 70}, gfx::packSize({32, 32}), 0xFFFFFFFFu, gfx::packUv({0, 0}, {0.5f, 1})}, // left half of the texture
+}};
 r.drawQuads(quads, spriteSheet);
+
+// Many quads a frame: write them where the GPU reads them, with no copy on Vulkan.
+const std::span<gfx::Quad> out = r.allocateQuads(count);
+for (usize i = 0; i < count; ++i)
+    out[i] = {positions[i], size, color};
+r.drawQuads(out, {});
 ```
 
 | Field | |
 |---|---|
-| `color` | RGBA8, red in the lowest byte: 8 bits per linear channel, so dark gradients band where `drawBatch` does not. |
-| `uv` | Unorm16 `min.x, min.y, max.x, max.y`; the default is the whole texture. |
+| `size` | Two f16 from `packSize()`: whole sizes exact to 2048 px, then steps of 2 to 4096. |
+| `color` | `packColor()` of a linear colour: RGB stored as sRGB8, so dark shades stay exact; alpha linear. |
+| `uv` | `packUv(min, max)`: texel edges of power-of-two textures are exact. The default is the whole texture; a min past its max mirrors it. |
 
 - Quads lie on `z = 0`; for depth or rotation, use `drawBatch`.
-- Vulkan and OpenGL draw them instanced. The software and Metal backends expand them into a `drawBatch`.
+- `allocateQuads()` may hand out write-combined GPU memory: write it front to back, never read it, and draw it before the next `allocateQuads()` or any other draw call.
+- Pack a colour or size once, not per quad: `packColor()` costs three `pow()`.
+- Vulkan, OpenGL and Metal draw quads instanced. The software backend expands them into a `drawBatch`.
 
 ## Text
 
 Text is drawn by AuraUI (`AURA_ENABLE_UI`, on by default). A `ui::UIView` owns
-the text engine and draws through `drawBatch`, so a HUD is a few labels:
+the text engine and draws through `drawQuads`, so a HUD is a few labels:
 
 ```cpp
 #include "aura/UI/UI.hpp"

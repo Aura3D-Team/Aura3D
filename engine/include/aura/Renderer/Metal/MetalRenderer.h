@@ -128,6 +128,9 @@ class MetalRenderer : public IRenderer
     bool reloadShaders(const std::filesystem::path &directory) override;
     void drawBatch(std::span<const gfx::BatchVertex> vertices, std::span<const u32> indices, TextureHandle texture,
                    gfx::BatchSpace space = gfx::BatchSpace::Screen) override;
+    void drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture,
+                   gfx::BatchSpace space = gfx::BatchSpace::Screen) override;
+    [[nodiscard]] std::span<gfx::Quad> allocateQuads(usize count) override;
     [[nodiscard]] glm::uvec2 renderTargetSize() const noexcept override;
 #ifdef AURA_PROFILE_FRAME
     [[nodiscard]] GpuTimingStats gpuTiming() const noexcept override;
@@ -173,6 +176,10 @@ class MetalRenderer : public IRenderer
      */
     [[nodiscard]] bool _ensureBatchCapacity(size_t vertexBytes, size_t indexBytes);
 
+    //! What drawBatch() and drawQuads() bind alike: @p pipeline, the ring at @p vertexOffset, the transform and the
+    //! texture.
+    void _bindBatch(MtlPipelineManager *pipeline, size_t vertexOffset, TextureHandle texture, gfx::BatchSpace space);
+
     /**
      * @brief The texture a draw should sample, substituting the fallback when
      *        nothing usable is bound.
@@ -196,18 +203,21 @@ class MetalRenderer : public IRenderer
     //! The lit 3D scene pipeline: depth-tested, back-face culled, no blending.
     std::unique_ptr<MtlPipelineManager> _scenePipeline;
     std::unique_ptr<MtlPipelineManager> _batchPipeline;
+    std::unique_ptr<MtlPipelineManager> _quadPipeline;
     std::unique_ptr<MtlPipelineManager> _instancedPipeline;
     //! What the open pass binds: the drawable's pipelines, or its target's format's.
     MtlPipelineManager *_activeScene = nullptr;
     MtlPipelineManager *_activeBatch = nullptr;
+    MtlPipelineManager *_activeQuad = nullptr;
     MtlPipelineManager *_activeInstanced = nullptr;
-    //! Scene and batch pipelines for one target colour format and depth choice.
+    //! Scene, batch, quad and instanced pipelines for one target colour format and depth choice.
     struct TargetPipelines
     {
         MTL::PixelFormat colour = MTL::PixelFormatInvalid;
         bool depth = false;
         std::unique_ptr<MtlPipelineManager> scene;
         std::unique_ptr<MtlPipelineManager> batch;
+        std::unique_ptr<MtlPipelineManager> quad;
         std::unique_ptr<MtlPipelineManager> instanced;
     };
     //! A deque: targets point into it, and emplace_back never moves what is already there.
@@ -223,9 +233,9 @@ class MetalRenderer : public IRenderer
     std::vector<RenderTarget> _renderTargets; //! handle - 1 == index
     u32 _passTarget = 0;
     [[nodiscard]] TargetPipelines &_pipelinesFor(MTL::PixelFormat colour, bool depth);
-    //! The scene and batch options every pass's pipelines share, for @p colour and @p depth.
+    //! The scene, batch and quad options every pass's pipelines share, for @p colour and @p depth.
     void _buildPipelines(MTL::PixelFormat colour, MTL::PixelFormat depth, std::unique_ptr<MtlPipelineManager> &scene,
-                         std::unique_ptr<MtlPipelineManager> &batch,
+                         std::unique_ptr<MtlPipelineManager> &batch, std::unique_ptr<MtlPipelineManager> &quad,
                          std::unique_ptr<MtlPipelineManager> &instanced) const;
     //! What the encoder has bound, so a run of draws of one kind binds once.
     const MtlPipelineManager *_boundPipeline = nullptr;

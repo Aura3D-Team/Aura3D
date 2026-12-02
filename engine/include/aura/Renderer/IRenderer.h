@@ -566,6 +566,11 @@ class IRenderer
     virtual void drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture,
                            gfx::BatchSpace space = gfx::BatchSpace::Screen);
 
+    /// Room for @p count quads, written in place and then passed to drawQuads(), which skips its copy on Vulkan and
+    /// Metal. Draw it before the next allocateQuads() or any other draw call, which may move the storage. Write it
+    /// front to back and never read it: it may be write-combined GPU memory.
+    [[nodiscard]] virtual std::span<gfx::Quad> allocateQuads(usize count);
+
     /// Size of the render target in the pixels screen-space batches and line widths use.
     /// Backends report their live target; the base returns the window size it was built with.
     [[nodiscard]] virtual glm::uvec2 renderTargetSize() const noexcept;
@@ -773,6 +778,7 @@ class IRenderer
     std::vector<DrawItem> _instanceItems; //! drawMeshInstanced()'s scratch, kept so a frame does not allocate
     std::vector<gfx::BatchVertex> _quadVertices; //! drawQuads()' scratch, likewise
     std::vector<u32> _quadIndices;
+    std::vector<gfx::Quad> _quadScratch; //! allocateQuads()' storage where the backend has none of its own
     std::vector<Material> _materials; //! Material registry; handle == index + 1
     std::vector<gfx::Light> _lights{gfx::Light{}, gfx::Light{.type = gfx::LightType::Ambient, .intensity = 0.15f}};
     //! The directional and punctual lights packed for a shader.

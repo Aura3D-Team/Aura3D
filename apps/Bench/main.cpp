@@ -203,8 +203,6 @@ int main(int argc, char **argv)
     std::vector<std::vector<Sample>> collected(kTiers.size());
     std::vector<double> samples;
     samples.reserve(kSampleCapacity);
-    constexpr std::size_t kMaxQuads = 8000;
-    std::vector<gfx::Quad> quadBuffer(kMaxQuads);
     std::size_t step = 0;
     bool stepStarted = false;
     Clock::time_point stepStart{}, last = Clock::now();
@@ -220,14 +218,6 @@ int main(int argc, char **argv)
             const int quads = kTiers[schedule[step]].quads;
             constexpr int kCols = 80;
             constexpr float kCell = 16.0f;
-            const u32 color = gfx::packColor({0.9f, 0.4f, 0.2f, 1.0f});
-            for (int i = 0; i < quads; ++i)
-            {
-                const int col = i % kCols;
-                const int row = i / kCols;
-                quadBuffer[static_cast<std::size_t>(i)] = {
-                    {static_cast<float>(col) * kCell, static_cast<float>(row) * kCell}, glm::vec2{kCell - 2.0f}, color};
-            }
             if (!renderer.beginRenderPass())
             {
                 //! Nothing was drawn (hidden window, swapchain rebuild): the round starts over.
@@ -238,7 +228,18 @@ int main(int argc, char **argv)
                 last = Clock::now();
                 return;
             }
-            renderer.drawQuads(std::span{quadBuffer}.first(static_cast<std::size_t>(quads)), {});
+            //! Written straight into the renderer's ring, as Redixel's draw_rect fills its queue.
+            const u32 color = gfx::packColor({0.9f, 0.4f, 0.2f, 1.0f});
+            const u32 size = gfx::packSize(glm::vec2{kCell - 2.0f});
+            const std::span<gfx::Quad> out = renderer.allocateQuads(static_cast<std::size_t>(quads));
+            for (int i = 0; i < quads; ++i)
+            {
+                const int col = i % kCols;
+                const int row = i / kCols;
+                out[static_cast<std::size_t>(i)] = {
+                    {static_cast<float>(col) * kCell, static_cast<float>(row) * kCell}, size, color};
+            }
+            renderer.drawQuads(out, {});
             renderer.endRenderPass();
 
             const Clock::time_point now = Clock::now();

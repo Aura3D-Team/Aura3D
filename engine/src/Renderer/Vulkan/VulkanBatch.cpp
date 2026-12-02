@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 
 #include "aura/Core/AuraException/AuraException.h"
 #include "aura/Core/Profiling/FrameProfiler.h"
@@ -67,23 +68,31 @@ void VulkanRenderer::_growBatchBuffer(AllocatedBuffer &buffer, VkDeviceSize &cap
     capacity = newCapacity;
 }
 
-std::optional<VkDeviceSize> VulkanRenderer::_uploadTransient(std::span<const std::byte> instances,
-                                                             VkDeviceSize alignment)
+std::optional<VkDeviceSize> VulkanRenderer::_reserveTransient(VkDeviceSize bytes, VkDeviceSize alignment)
 {
     const u32 frame = _currentFrame;
     //! Instances share the batch vertex ring. Batch draws address it in whole BatchVertex units, so the
     //! ring's end is left on such a boundary again after the instances.
     const VkDeviceSize offset = (_batchVertexUsed[frame] + alignment - 1) / alignment * alignment;
-    const VkDeviceSize end = offset + instances.size_bytes();
+    const VkDeviceSize end = offset + bytes;
     _growBatchBuffer(_batchVertexBuffers[frame], _batchVertexCapacity[frame], end, 65536, kVertexRingUsage);
-    AllocatedBuffer &buffer = _batchVertexBuffers[frame];
-    if (!buffer.mappedData)
+    if (!_batchVertexBuffers[frame].mappedData)
         return std::nullopt;
-    std::memcpy(static_cast<u8 *>(buffer.mappedData) + offset, instances.data(), instances.size_bytes());
-    VK_RESULT_CHECK(
-        vmaFlushAllocation(_memoryManager->getAllocator(), buffer.allocation, offset, instances.size_bytes()));
     constexpr VkDeviceSize kStride = sizeof(gfx::BatchVertex);
     _batchVertexUsed[frame] = (end + kStride - 1) / kStride * kStride;
+    return offset;
+}
+
+std::optional<VkDeviceSize> VulkanRenderer::_uploadTransient(std::span<const std::byte> instances,
+                                                             VkDeviceSize alignment)
+{
+    const std::optional<VkDeviceSize> offset = _reserveTransient(instances.size_bytes(), alignment);
+    if (!offset)
+        return std::nullopt;
+    AllocatedBuffer &buffer = _batchVertexBuffers[_currentFrame];
+    std::memcpy(static_cast<u8 *>(buffer.mappedData) + *offset, instances.data(), instances.size_bytes());
+    VK_RESULT_CHECK(
+        vmaFlushAllocation(_memoryManager->getAllocator(), buffer.allocation, *offset, instances.size_bytes()));
     return offset;
 }
 
@@ -212,6 +221,20 @@ void VulkanRenderer::drawBatch(std::span<const gfx::BatchVertex> vertices, std::
     vkCmdDrawIndexed(_sceneCmd, static_cast<u32>(indices.size()), 1, first->second, static_cast<i32>(first->first), 0);
 }
 
+std::span<gfx::Quad> VulkanRenderer::allocateQuads(usize count)
+{
+    //! The ring belongs to the frame being recorded: one started after this would reuse the space.
+    ensureFrame();
+    if (_recordState == RecordState::Idle || count == 0)
+        return IRenderer::allocateQuads(count);
+    const std::optional<VkDeviceSize> offset = _reserveTransient(count * sizeof(gfx::Quad), sizeof(gfx::Quad));
+    if (!offset)
+        return IRenderer::allocateQuads(count);
+    auto *first =
+        reinterpret_cast<gfx::Quad *>(static_cast<u8 *>(_batchVertexBuffers[_currentFrame].mappedData) + *offset);
+    return {first, count};
+}
+
 void VulkanRenderer::drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture, gfx::BatchSpace space)
 {
     AURA_FRAME_SCOPE(space == gfx::BatchSpace::Screen ? FramePhase::RecordOverlay : FramePhase::RecordScene);
@@ -219,8 +242,22 @@ void VulkanRenderer::drawQuads(std::span<const gfx::Quad> quads, TextureHandle t
     if (!_canDrawBatch() || quads.empty())
         return;
 
-    //! At a whole Quad, so the instances are addressed by firstInstance through the batches' binding at 0.
-    const std::optional<VkDeviceSize> offset = _uploadTransient(std::as_bytes(quads), sizeof(gfx::Quad));
+    //! Quads from allocateQuads() are already in the ring; anything else is copied in. Both sit at a whole Quad,
+    //! so the instances are addressed by firstInstance through the batches' binding at 0.
+    const AllocatedBuffer &ring = _batchVertexBuffers[_currentFrame];
+    const auto *base = static_cast<const std::byte *>(ring.mappedData);
+    const auto *data = reinterpret_cast<const std::byte *>(quads.data());
+    std::optional<VkDeviceSize> offset;
+    //! std::less_equal: a total order even over pointers into different objects.
+    const std::less_equal<const std::byte *> notAfter;
+    if (base && notAfter(base, data) && notAfter(data + quads.size_bytes(), base + _batchVertexUsed[_currentFrame]))
+    {
+        offset = static_cast<VkDeviceSize>(data - base);
+        VK_RESULT_CHECK(
+            vmaFlushAllocation(_memoryManager->getAllocator(), ring.allocation, *offset, quads.size_bytes()));
+    }
+    else
+        offset = _uploadTransient(std::as_bytes(quads), sizeof(gfx::Quad));
     if (!offset)
         return;
 

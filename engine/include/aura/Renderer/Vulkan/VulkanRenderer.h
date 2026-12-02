@@ -113,6 +113,7 @@ class VulkanRenderer : public IRenderer
                    gfx::BatchSpace space = gfx::BatchSpace::Screen) override;
     void drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture,
                    gfx::BatchSpace space = gfx::BatchSpace::Screen) override;
+    [[nodiscard]] std::span<gfx::Quad> allocateQuads(usize count) override;
     [[nodiscard]] glm::uvec2 renderTargetSize() const noexcept override;
 
     RendererChoice getBackendType() const override;
@@ -209,6 +210,9 @@ class VulkanRenderer : public IRenderer
     //! Grows one of this frame's batch ring buffers to @p needed; draws already recorded keep the old one.
     void _growBatchBuffer(AllocatedBuffer &buffer, VkDeviceSize &capacity, VkDeviceSize needed, VkDeviceSize minimum,
                           VkBufferUsageFlags usage);
+    //! Takes @p bytes of this frame's batch vertex ring at a multiple of @p alignment; returns their offset, or
+    //! nullopt.
+    [[nodiscard]] std::optional<VkDeviceSize> _reserveTransient(VkDeviceSize bytes, VkDeviceSize alignment);
     //! Writes @p instances (instance data, or vertices for _updateVertexBuffer() to copy) into this frame's batch
     //! vertex ring at a multiple of @p alignment; returns their offset, or nullopt.
     [[nodiscard]] std::optional<VkDeviceSize> _uploadTransient(std::span<const std::byte> instances,

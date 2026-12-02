@@ -597,6 +597,12 @@ void IRenderer::drawQuads(std::span<const gfx::Quad> quads, TextureHandle textur
     drawBatch(_quadVertices, _quadIndices, texture, space);
 }
 
+std::span<gfx::Quad> IRenderer::allocateQuads(usize count)
+{
+    _quadScratch.resize(count);
+    return _quadScratch;
+}
+
 Frustum IRenderer::viewFrustum() const noexcept
 {
     return Frustum::fromMatrix(_currentTransform.proj * _currentTransform.view, depthZeroToOne(getBackendType()));

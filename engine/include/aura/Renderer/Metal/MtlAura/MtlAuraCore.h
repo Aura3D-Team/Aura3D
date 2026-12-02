@@ -65,6 +65,8 @@ inline constexpr const char *kVertexFunction3DInstanced = "aura_vertex_3d_instan
 inline constexpr const char *kFragmentFunction3D = "aura_fragment_3d";
 inline constexpr const char *kVertexFunctionBatch = "aura_vertex_batch";
 inline constexpr const char *kFragmentFunctionBatch = "aura_fragment_batch";
+//! drawQuads()'s vertex stage; it shares the batch fragment function.
+inline constexpr const char *kVertexFunctionQuad = "aura_vertex_quad";
 
 /// Formats
 

@@ -59,9 +59,9 @@ namespace
 {
     AttributeDescriptionArray<VkVertexInputAttributeDescription> attributes{};
     attributes[0] = {0, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(gfx::Quad, position)};
-    attributes[1] = {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(gfx::Quad, size)};
+    attributes[1] = {1, 0, VK_FORMAT_R16G16_SFLOAT, offsetof(gfx::Quad, size)};
     attributes[2] = {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(gfx::Quad, color)};
-    attributes[3] = {3, 0, VK_FORMAT_R16G16B16A16_UNORM, offsetof(gfx::Quad, uv)};
+    attributes[3] = {3, 0, VK_FORMAT_R16G16B16A16_UINT, offsetof(gfx::Quad, uv)};
     return attributes;
 }
 

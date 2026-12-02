@@ -14,8 +14,8 @@ namespace aura3d::ui
 namespace
 {
 
-constexpr usize kVerticesPerQuad = 4;
-constexpr usize kIndicesPerQuad = 6;
+//! The largest whole size gfx::Quad's f16 holds exactly, in device pixels.
+constexpr f32 kMaxExactSize = 2048.0f;
 
 //! Radius past which the atlas has no mask cell. Also a sane ceiling: a bigger
 //! one is a pill, which the clamp to half the shorter side already produces.
@@ -101,7 +101,7 @@ void DrawListRenderer::_useTexture(TextureHandle texture)
         return;
     }
 
-    _batches.push_back(Batch{static_cast<u32>(_quads), 0, texture});
+    _batches.push_back(Batch{static_cast<u32>(_instances.size()), 0, texture});
 }
 
 void DrawListRenderer::_usePage(u32 index)
@@ -123,62 +123,36 @@ void DrawListRenderer::_usePage(u32 index)
 // Emission
 // -----------------------------------------------------------------------------
 
-void DrawListRenderer::_reserveIndices(usize quads)
-{
-    const usize needed = quads * kIndicesPerQuad;
-    if (_indices.size() >= needed)
-        return;
-
-    const usize first = _indices.size() / kIndicesPerQuad;
-    _indices.resize(needed);
-
-    for (usize quad = first; quad < quads; ++quad)
-    {
-        const auto base = static_cast<u32>(quad * kVerticesPerQuad);
-        u32 *out = _indices.data() + quad * kIndicesPerQuad;
-
-        out[0] = base + 0;
-        out[1] = base + 1;
-        out[2] = base + 2;
-        out[3] = base + 2;
-        out[4] = base + 3;
-        out[5] = base + 0;
-    }
-}
-
-gfx::BatchVertex *DrawListRenderer::_quadSlot()
-{
-    const usize needed = (_quads + 1) * kVerticesPerQuad;
-
-    if (needed > _vertices.size())
-    {
-        //! Doubling, and never shrinking: the buffer settles at the busiest
-        //! frame's size and no frame after it allocates.
-        _vertices.resize(std::max(needed, _vertices.size() * 2));
-    }
-
-    _reserveIndices(_quads + 1);
-
-    gfx::BatchVertex *slot = _vertices.data() + _quads * kVerticesPerQuad;
-
-    ++_quads;
-    if (!_batches.empty())
-        ++_batches.back().quadCount;
-
-    return slot;
-}
-
-void DrawListRenderer::_quad(const Rect &bounds, const Rect &clip, glm::vec2 uvMin, glm::vec2 uvMax,
-                             const glm::vec4 &color)
+void DrawListRenderer::_quad(const Rect &bounds, const Rect &clip, glm::vec2 uvMin, glm::vec2 uvMax, u32 color)
 {
     const glm::vec2 size = bounds.size();
-    if (size.x <= 0.0f || size.y <= 0.0f || color.a <= 0.0f || _batches.empty() ||
+    if (size.x <= 0.0f || size.y <= 0.0f || (color >> 24u) == 0 || _batches.empty() ||
         !isValidHandle(_batches.back().texture))
         return;
 
     const Rect visible = intersect(bounds, clip);
     if (visible.empty())
         return;
+
+    /*
+     * Past kMaxExactSize a whole size would round in f16, and the far edge
+     * would miss its pixel. Such a quad goes out as two, each trimmed like any
+     * clipped quad, so the halves meet on a whole device pixel and their UVs
+     * stay exact.
+     */
+    const glm::vec2 device = visible.size() * _scale;
+    if (device.x > kMaxExactSize || device.y > kMaxExactSize)
+    {
+        const glm::length_t axis = device.x >= device.y ? 0 : 1;
+        const f32 cut = std::round((visible.min[axis] + visible.max[axis]) * 0.5f * _scale) / _scale;
+        Rect first = visible;
+        Rect second = visible;
+        first.max[axis] = cut;
+        second.min[axis] = cut;
+        _quad(bounds, first, uvMin, uvMax, color);
+        _quad(bounds, second, uvMin, uvMax, color);
+        return;
+    }
 
     glm::vec2 uv0 = uvMin;
     glm::vec2 uv1 = uvMax;
@@ -203,17 +177,12 @@ void DrawListRenderer::_quad(const Rect &bounds, const Rect &clip, glm::vec2 uvM
                lerp(uvMin.y, uvMax.y, (visible.max.y - bounds.min.y) * inverse.y)};
     }
 
-    gfx::BatchVertex *out = _quadSlot();
-
-    //! Top-left, top-right, bottom-right, bottom-left: the order the shared
-    //! index pattern assumes.
-    out[0] = {{visible.min * _scale, 0}, {uv0.x, uv0.y}, color};
-    out[1] = {{glm::vec2{visible.max.x, visible.min.y} * _scale, 0}, {uv1.x, uv0.y}, color};
-    out[2] = {{visible.max * _scale, 0}, {uv1.x, uv1.y}, color};
-    out[3] = {{glm::vec2{visible.min.x, visible.max.y} * _scale, 0}, {uv0.x, uv1.y}, color};
+    //! uv0 may exceed uv1 on an axis: that mirrors the texture, which is how one corner mask serves all four.
+    _instances.push_back({visible.min * _scale, gfx::packSize(device), color, gfx::packUv(uv0, uv1)});
+    ++_batches.back().quadCount;
 }
 
-void DrawListRenderer::_solid(const Rect &bounds, const Rect &clip, const glm::vec4 &color)
+void DrawListRenderer::_solid(const Rect &bounds, const Rect &clip, u32 color)
 {
     //! Without a glyph page the bound texture is the 1x1 white one, whose
     //! every texel is opaque -- so any UV does.
@@ -233,7 +202,7 @@ f32 DrawListRenderer::_cornerRadius(f32 radius, const Rect &bounds) const noexce
     return std::min({std::round(std::max(radius, 0.0f) * _scale), limit, kMaxRadius}) / _scale;
 }
 
-void DrawListRenderer::_roundedRect(const Rect &bounds, const Rect &clip, Corners radius, const glm::vec4 &color)
+void DrawListRenderer::_roundedRect(const Rect &bounds, const Rect &clip, Corners radius, u32 color)
 {
     const f32 tl = _cornerRadius(radius.topLeft, bounds);
     const f32 tr = _cornerRadius(radius.topRight, bounds);
@@ -306,8 +275,7 @@ void DrawListRenderer::_roundedRect(const Rect &bounds, const Rect &clip, Corner
     _solid({{right - br, bottom - bottomBand}, {right, bottom - br}}, clip, color);
 }
 
-void DrawListRenderer::_roundedBorder(const Rect &bounds, const Rect &clip, Corners radius, f32 width,
-                                      const glm::vec4 &color)
+void DrawListRenderer::_roundedBorder(const Rect &bounds, const Rect &clip, Corners radius, f32 width, u32 color)
 {
     const f32 tl = _cornerRadius(radius.topLeft, bounds), tr = _cornerRadius(radius.topRight, bounds);
     const f32 bl = _cornerRadius(radius.bottomLeft, bounds), br = _cornerRadius(radius.bottomRight, bounds);
@@ -362,6 +330,7 @@ void DrawListRenderer::_text(const DrawCommand &command)
 
     bool pageBound = false;
     const Rect clip = _snap(command.clip);
+    const u32 color = gfx::packColor(command.color);
 
     for (const ShapedGlyph &glyph : text.glyphs)
     {
@@ -382,7 +351,7 @@ void DrawListRenderer::_text(const DrawCommand &command)
             _usePage(text.page);
             pageBound = true;
         }
-        _quad(quad, clip, glyph.uvMin, glyph.uvMax, command.color);
+        _quad(quad, clip, glyph.uvMin, glyph.uvMax, color);
     }
 }
 
@@ -394,7 +363,7 @@ void DrawListRenderer::build(const DrawList &list, f32 scale)
 {
     _syncPages(false);
 
-    _quads = 0;
+    _instances.clear();
     _batches.clear();
     _scale = std::isfinite(scale) && scale > 0.0f ? scale : 1.0f;
 
@@ -417,17 +386,19 @@ void DrawListRenderer::build(const DrawList &list, f32 scale)
             const f32 border = std::min(std::max(1.0f, std::round(command.borderWidth * _scale)) / _scale,
                                         std::min(bounds.width(), bounds.height()) * .5f);
 
+            const u32 borderColor = outlined ? gfx::packColor(command.borderColor) : 0u;
             if (outlined && command.color.a >= .999f)
-                _roundedRect(bounds, clip, command.radius, command.borderColor);
+                _roundedRect(bounds, clip, command.radius, borderColor);
             else if (outlined)
-                _roundedBorder(bounds, clip, command.radius, border, command.borderColor);
+                _roundedBorder(bounds, clip, command.radius, border, borderColor);
 
             if (command.color.a <= 0.0f)
                 break;
 
+            const u32 fill = gfx::packColor(command.color);
             if (!outlined)
             {
-                _roundedRect(bounds, clip, command.radius, command.color);
+                _roundedRect(bounds, clip, command.radius, fill);
                 break;
             }
 
@@ -436,7 +407,7 @@ void DrawListRenderer::build(const DrawList &list, f32 scale)
                 std::max(0.0f, command.radius.topLeft - inset), std::max(0.0f, command.radius.topRight - inset),
                 std::max(0.0f, command.radius.bottomRight - inset), std::max(0.0f, command.radius.bottomLeft - inset)};
 
-            _roundedRect(bounds.inset(inset), clip, inner, command.color);
+            _roundedRect(bounds.inset(inset), clip, inner, fill);
             break;
         }
 
@@ -459,7 +430,7 @@ void DrawListRenderer::build(const DrawList &list, f32 scale)
             if (command.color.a <= 0.0f || intersect(quad, _snap(command.clip)).empty())
                 break;
             _usePage(command.page);
-            _quad(quad, _snap(command.clip), command.uvMin, command.uvMax, command.color);
+            _quad(quad, _snap(command.clip), command.uvMin, command.uvMax, gfx::packColor(command.color));
             break;
         }
 
@@ -473,7 +444,7 @@ void DrawListRenderer::build(const DrawList &list, f32 scale)
             //! after it go back to the glyph page, which is what stops one
             //! icon from splitting the rest of the UI into two draw calls.
             _useTexture(command.texture);
-            _quad(bounds, clip, {0.0f, 0.0f}, {1.0f, 1.0f}, command.color);
+            _quad(bounds, clip, {0.0f, 0.0f}, {1.0f, 1.0f}, gfx::packColor(command.color));
             _usePage(_currentPage);
             break;
         }
@@ -491,24 +462,9 @@ void DrawListRenderer::build(const DrawList &list, f32 scale)
 
 void DrawListRenderer::submit()
 {
-    if (_batches.empty() || _quads == 0)
-        return;
-
     for (const Batch &batch : _batches)
-    {
-        if (batch.quadCount == 0)
-            continue;
-
-        const std::span vertices{_vertices.data() + batch.firstQuad * kVerticesPerQuad,
-                                 batch.quadCount * kVerticesPerQuad};
-
-        //! The shared index pattern is 0-based, and every batch is a
-        //! contiguous run of quads, so the same prefix of it addresses any
-        //! batch's own slice of the vertices.
-        const std::span indices{_indices.data(), batch.quadCount * kIndicesPerQuad};
-
-        _renderer->drawBatch(vertices, indices, batch.texture);
-    }
+        if (batch.quadCount != 0)
+            _renderer->drawQuads(std::span{_instances}.subspan(batch.firstQuad, batch.quadCount), batch.texture);
 }
 
 } // namespace aura3d::ui

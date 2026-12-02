@@ -39,7 +39,7 @@ struct SceneObject
 #ifdef AURA_HAS_UI
 
 /*
- * Everything below this point, down to appendQuad(), used to be the separate
+ * Everything below this point, down to the sprite, used to be the separate
  * apps/UIPlayground demo: objects spawned and removed at runtime through UI
  * panels, and a procedurally animated 2D sprite. It is folded in here rather
  * than kept apart because both were the same kind of thing -- IRenderer plus
@@ -75,7 +75,7 @@ constexpr glm::vec3 kSpawnOrigin{0.0f, 0.0f, -6.0f};
 }
 
 // The animated sprite: a texture regenerated every frame, drawn directly
-// through drawBatch -- independent of both the 3D scene and the UI's own
+// through drawQuads -- independent of both the 3D scene and the UI's own
 // batch.
 
 constexpr u32 kSpriteSize = 96;
@@ -85,7 +85,7 @@ constexpr u32 kSpriteSize = 96;
  *
  * Coverage only -- RGB stays white, alpha carries the shape -- exactly the
  * convention FontAtlas rasterizes glyphs with. That is what lets a single
- * texture be recoloured for free by the vertex colour drawBatch() blends it
+ * texture be recoloured for free by the quad colour drawQuads() blends it
  * against, rather than needing one texture per hue.
  *
  * @note This differs from how FontAtlas or AuraUI's own atlas is kept up to
@@ -280,27 +280,6 @@ ui::Column &card(ui::Widget &parent, std::string_view title, const ui::Theme &th
     panel.add<ui::Separator>();
 
     return panel;
-}
-
-/// Appends one axis-aligned textured quad to a 2D batch, matching the vertex
-/// order the engine's batches use everywhere (top-left, top-right,
-/// bottom-right, bottom-left) so the two triangles share the quad's diagonal.
-void appendQuad(std::vector<gfx::BatchVertex> &vertices, std::vector<u32> &indices, const glm::vec2 &min,
-                const glm::vec2 &max, const glm::vec4 &color)
-{
-    const auto base = static_cast<u32>(vertices.size());
-
-    vertices.push_back({{min.x, min.y, 0}, {0.0f, 0.0f}, color});
-    vertices.push_back({{max.x, min.y, 0}, {1.0f, 0.0f}, color});
-    vertices.push_back({{max.x, max.y, 0}, {1.0f, 1.0f}, color});
-    vertices.push_back({{min.x, max.y, 0}, {0.0f, 1.0f}, color});
-
-    indices.push_back(base + 0);
-    indices.push_back(base + 1);
-    indices.push_back(base + 2);
-    indices.push_back(base + 2);
-    indices.push_back(base + 3);
-    indices.push_back(base + 0);
 }
 
 #endif // AURA_HAS_UI
@@ -643,7 +622,7 @@ int main()
 #ifdef AURA_HAS_UI
     /*
      * AuraUI's retained widget toolkit. It draws through the backend-agnostic
-     * DrawList -> IRenderer::drawBatch() pipeline, so this same tree runs
+     * DrawList -> IRenderer::drawQuads() pipeline, so this same tree runs
      * unchanged on Vulkan, OpenGL, Metal and the software rasterizer, and the
      * whole sidebar costs a single draw call. See docs/14-auraui-toolkit.md.
      */
@@ -1029,9 +1008,6 @@ int main()
     float spriteRefreshAccum = 0.0f;
     float spriteTime = 0.0f;
 
-    std::vector<gfx::BatchVertex> spriteVertices;
-    std::vector<u32> spriteIndices;
-
     auto &spriteCard = card(sidebarColumn, "Sprite", theme);
     spriteCard.add<ui::Label>("96x96 procedural");
     spriteCard.add<ui::Separator>();
@@ -1285,10 +1261,9 @@ int main()
                     glm::vec2{static_cast<float>(frame.size.width), static_cast<float>(frame.size.height)} - margin;
                 const glm::vec4 spriteColor{hueToRgb(spriteHueSlider.value.get()), spriteAlphaSlider.value.get()};
 
-                spriteVertices.clear();
-                spriteIndices.clear();
-                appendQuad(spriteVertices, spriteIndices, anchor - half, anchor + half, spriteColor);
-                r.drawBatch(spriteVertices, spriteIndices, spriteTexture);
+                const std::array<gfx::Quad, 1> sprite{
+                    {{anchor - half, gfx::packSize(half * 2.0f), gfx::packColor(spriteColor)}}};
+                r.drawQuads(sprite, spriteTexture);
             }
 
             //! Layout, dispatch and the single-batch submission for the whole

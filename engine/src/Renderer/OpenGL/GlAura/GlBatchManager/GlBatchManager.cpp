@@ -81,11 +81,12 @@ void GlBatchManager::create(GlTextureManager &textures, TextureHandle fallback)
     constexpr auto quadStride = static_cast<GLsizei>(sizeof(gfx::Quad));
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, quadStride,
                           reinterpret_cast<void *>(offsetof(gfx::Quad, position)));
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, quadStride, reinterpret_cast<void *>(offsetof(gfx::Quad, size)));
+    glVertexAttribPointer(1, 2, GL_HALF_FLOAT, GL_FALSE, quadStride,
+                          reinterpret_cast<void *>(offsetof(gfx::Quad, size)));
     glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, quadStride,
                           reinterpret_cast<void *>(offsetof(gfx::Quad, color)));
-    glVertexAttribPointer(3, 4, GL_UNSIGNED_SHORT, GL_TRUE, quadStride,
-                          reinterpret_cast<void *>(offsetof(gfx::Quad, uv)));
+    //! Integer: quad.glsl decodes it, so texel edges of power-of-two textures stay exact.
+    glVertexAttribIPointer(3, 4, GL_UNSIGNED_SHORT, quadStride, reinterpret_cast<void *>(offsetof(gfx::Quad, uv)));
     // NOLINTEND(performance-no-int-to-ptr)
     for (GLuint attribute : {0u, 1u, 2u, 3u})
     {
