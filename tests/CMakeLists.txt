@@ -19,7 +19,6 @@ set(AURA_TEST_SUITES
     test_audio_engine
     test_audio_realtime
     test_benchmark_stats
-    test_cpu_raster
     test_culling
     test_debug_mode_report
     test_font_atlas
@@ -34,6 +33,10 @@ set(AURA_TEST_SUITES
     test_shader_loader
     test_texture_sampling
 )
+
+if(AURA_ENABLE_CPU)
+    list(APPEND AURA_TEST_SUITES test_cpu_raster) # links CPURenderer itself
+endif()
 
 # Guarded because AURA_ENABLE_UI=OFF leaves aura3d::ui out of the library
 # entirely, and these are the only suites in the tree that link against it.
@@ -96,7 +99,7 @@ add_dependencies(test_shader_loader aura3d_embedded_shaders)
 if(AURA_ENABLE_UI AND NOT CMAKE_CROSSCOMPILING)
     add_executable(benchmark_runtime benchmark_runtime.cpp)
     target_link_libraries(benchmark_runtime PRIVATE Aura3D::Aura3D)
-    # The compute and pipeline checks' shaders: SPIR-V next to the binary when a compiler is found; GL reads the source.
+    # The compute and pipeline checks' shaders: SPIR-V next to the binary when a compiler is found, and the .wgsl sources.
     target_compile_definitions(benchmark_runtime PRIVATE
         AURA_TEST_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
         AURA_TEST_SPIRV_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders")

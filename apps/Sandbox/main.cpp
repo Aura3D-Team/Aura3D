@@ -644,7 +644,7 @@ int main()
     /*
      * AuraUI's retained widget toolkit. It draws through the backend-agnostic
      * DrawList -> IRenderer::drawBatch() pipeline, so this same tree runs
-     * unchanged on Vulkan, OpenGL, Metal and the software rasterizer, and the
+     * unchanged on Vulkan, WebGPU and the software rasterizer, and the
      * whole sidebar costs a single draw call. See docs/14-auraui-toolkit.md.
      */
     constexpr float kSidebarWidth = 300.0f;

@@ -12,27 +12,27 @@
 #include <vector>
 
 #include "aura/Renderer/IRenderer.h"
+#include "aura/Renderer/Vulkan/VkAura/VkBarrier/VkBarrier.h"
 #include "aura/Renderer/Vulkan/VkAura/VkCommandManager/VkCommandManager.h"
 #include "aura/Renderer/Vulkan/VkAura/VkCommandRecordingContext/VkCommandRecordingContext.h"
 #include "aura/Renderer/Vulkan/VkAura/VkDescriptorManager/VkDescriptorManager.h"
 #include "aura/Renderer/Vulkan/VkAura/VkDeviceManager/VkDeviceManager.h"
-#include "aura/Renderer/Vulkan/VkAura/VkFrameBuffersManager/VkFrameBuffersManager.h"
+#include "aura/Renderer/Vulkan/VkAura/VkFrameSync/VkFrameSync.h"
+#include "aura/Renderer/Vulkan/VkAura/VkGeometryBuffers/VkGeometryBuffers.h"
 #include "aura/Renderer/Vulkan/VkAura/VkGraphicsPipelineManager/VkGraphicsPipelineManager.h"
-#include "aura/Renderer/Vulkan/VkAura/VkImageViewsManager/VkImageViewsManager.h"
-#include "aura/Renderer/Vulkan/VkAura/VkIndexBufferManager/VkIndexBufferManager.h"
 #include "aura/Renderer/Vulkan/VkAura/VkInstanceManager/VkInstanceManager.h"
 #include "aura/Renderer/Vulkan/VkAura/VkMemory/VulkanMemoryManager/VulkanMemoryManager.h"
 #include "aura/Renderer/Vulkan/VkAura/VkPipelineCache/VkPipelineCacheFile.h"
-#include "aura/Renderer/Vulkan/VkAura/VkRenderPassManager/VkRenderPassManager.h"
-#include "aura/Renderer/Vulkan/VkAura/VkRenderSyncManager/VkRenderSyncManager.h"
 #include "aura/Renderer/Vulkan/VkAura/VkSurfaceManager/VkSurfaceManager.h"
 #include "aura/Renderer/Vulkan/VkAura/VkSwapChainManager/VkSwapChainManager.h"
 #include "aura/Renderer/Vulkan/VkAura/VkTextureManager/VkTextureManager.h"
+#include "aura/Renderer/Vulkan/VkAura/VkTimelineQueue/VkTimelineQueue.h"
 #ifdef AURA_PROFILE_FRAME
 #include "aura/Renderer/Vulkan/VkAura/VkTimestampQuery/VkTimestampQuery.h"
 #endif
 #include "aura/Renderer/Vulkan/VkAura/VkUniformBufferManager/VkUniformBufferManager.h"
-#include "aura/Renderer/Vulkan/VkAura/VkVertexBufferManager/VkVertexBufferManager.h"
+#include "aura/Renderer/Vulkan/VkAura/VkUploadQueue/VkUploadQueue.h"
+#include "aura/Renderer/Vulkan/VkAura/VkWindowAttachments/VkWindowAttachments.h"
 
 #ifdef AURA_ENABLE_DEBUG_MODE
 #include "aura/Renderer/Vulkan/VkAura/VkDebugMode/VkDebugMetrics.h"
@@ -51,6 +51,28 @@ namespace aura3d
 namespace vk
 {
 
+/**
+ * @class VulkanRenderer
+ * @brief The Vulkan 1.3 backend.
+ *
+ * How a frame goes through it:
+ *  1. _acquireFrame() waits for the timeline value this frame slot was last submitted with, then recycles the slot's
+ *     command pools, rings and descriptor pools. Nothing else on this path blocks on the GPU.
+ *  2. Each pass is a vkCmdBeginRendering on the primary buffer, with explicit layout transitions around it, whose
+ *     draws are recorded into secondary buffers: one on this thread, or many at once for a large drawMeshes().
+ *  3. _presentFrame() hands the uploads made since the last frame and the frame itself to one vkQueueSubmit2, which
+ *     signals the next timeline value.
+ *
+ * Textures are one bindless table and materials one storage buffer, so a draw changes push constants and nothing
+ * more. Pipelines depend on attachment formats only (PassFormats), so a resize rebuilds images and no pipeline.
+ *
+ * The techniques, in Khronos' own words:
+ *  - Dynamic rendering: https://docs.vulkan.org/samples/latest/samples/extensions/dynamic_rendering/README.html
+ *  - Synchronization2: https://docs.vulkan.org/guide/latest/extensions/VK_KHR_synchronization2.html
+ *  - Timeline semaphores: https://docs.vulkan.org/samples/latest/samples/extensions/timeline_semaphore/README.html
+ *  - Descriptor indexing: https://docs.vulkan.org/samples/latest/samples/extensions/descriptor_indexing/README.html
+ *  - Threaded recording: https://docs.vulkan.org/samples/latest/samples/performance/command_buffer_usage/README.html
+ */
 class VulkanRenderer : public IRenderer
 {
   public:
@@ -154,15 +176,12 @@ class VulkanRenderer : public IRenderer
     [[nodiscard]] bool _prepareWindow();
     //! Moves on to the next frame slot once a frame is submitted.
     void _advanceFrame();
-    void _destroySwapchainResources();
-    void _createDepthResources();
-    void _destroyDepthResources();
-    //! No-op when _msaaSamples == VK_SAMPLE_COUNT_1_BIT (MSAA disabled).
-    void _createMsaaColorResources();
-    void _destroyMsaaColorResources();
-    void _setupCommandBuffers();
     void _createUniformBuffers();
     void _createDescriptorSets();
+    //! Tells each built-in pipeline what it draws, then builds it for the window's pass.
+    void _createPipelines();
+    //! Builds every pipeline, built in or custom, for passes of @p pass's formats. A no-op for formats seen before.
+    void _addPass(const PassFormats &pass);
 
     /**
      * @brief Makes a newly created texture samplable by both pipelines.
@@ -191,8 +210,6 @@ class VulkanRenderer : public IRenderer
      */
     [[nodiscard]] SceneBindings _sceneBindings() const;
 
-    void _createBatchPipeline();
-
     //! Appends a batch to this frame's mapped buffers; returns its first vertex and index, or nullopt.
     [[nodiscard]] std::optional<std::pair<u32, u32>> _uploadBatch(std::span<const gfx::BatchVertex> vertices,
                                                                   std::span<const u32> indices);
@@ -211,25 +228,22 @@ class VulkanRenderer : public IRenderer
     static constexpr VkBufferUsageFlags kVertexRingUsage =
         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 
-    template <typename IndexT> IndexBufferHandle _createIndexBufferOf(std::vector<IndexT> &&indices);
-
     std::unique_ptr<VulkanMemoryManager> _memoryManager;
     std::unique_ptr<aura3d::vk::VkInstanceManager> _vkInstance;
     std::unique_ptr<aura3d::vk::VkDeviceManager> _vkDeviceManager;
     std::unique_ptr<aura3d::vk::VkSurfaceManager> _vkSurfaceManager;
     std::unique_ptr<aura3d::vk::VkSwapChainManager> _vkSwapChainManager;
-    std::unique_ptr<aura3d::vk::VkImageViewsManager> _vkImageViewsManager;
-    std::unique_ptr<aura3d::vk::VkRenderPassManager> _vkRenderPassManager;
-    std::unique_ptr<aura3d::vk::VkFrameBuffersManager> _vkFrameBuffersManager;
+    std::unique_ptr<aura3d::vk::VkWindowAttachments> _windowAttachments;
     std::unique_ptr<aura3d::vk::VkGraphicsPipelineManager> _vkGraphicsPipelineManager;
     std::unique_ptr<aura3d::vk::VkTextureManager> _vkTextureManager;
     std::unique_ptr<aura3d::vk::VkDescriptorManager> _vkDescriptorManager;
-    std::unique_ptr<aura3d::vk::VkVertexBufferManager> _vkVertexBufferManager;
-    std::unique_ptr<aura3d::vk::VkIndexBufferManager> _vkIndexBufferManager;
+    std::unique_ptr<aura3d::vk::VkGeometryBuffers> _geometry;
     std::unique_ptr<aura3d::vk::VkUniformBufferManager> _vkUniformBufferManager;
     std::unique_ptr<aura3d::vk::VkUniformBufferManager> _vkLightUniformBufferManager;
     std::unique_ptr<aura3d::vk::VkCommandManager> _vkCommandManager;
-    std::unique_ptr<aura3d::vk::VkRenderSyncManager> _vkRenderSyncManager;
+    std::unique_ptr<aura3d::vk::VkTimelineQueue> _queue;
+    std::unique_ptr<aura3d::vk::VkUploadQueue> _uploads;
+    std::unique_ptr<aura3d::vk::VkFrameSync> _frameSync;
 
     std::unique_ptr<aura3d::vk::VkGraphicsPipelineManager> _vkBatchPipelineManager;
     //! The scene pipeline's interface, with the model per instance: see drawMeshInstanced().
@@ -247,7 +261,7 @@ class VulkanRenderer : public IRenderer
     VkFixedArray<VkDeviceSize> _batchIndexCapacity;
     VkFixedArray<VkDeviceSize> _batchVertexUsed;
     VkFixedArray<VkDeviceSize> _batchIndexUsed;
-    //! Replaced buffers stay alive until this frame slot's fence completes.
+    //! Replaced buffers stay alive until the GPU is done with this frame slot.
     VkFixedArray<std::vector<AllocatedBuffer>> _batchRetiredBuffers;
     //! Opaque white in slot zero supplies untextured draws and invalid handles.
     TextureHandle _fallbackTexture;
@@ -304,30 +318,39 @@ class VulkanRenderer : public IRenderer
 
     VkInstanceData _vkInstanceData;
     VkDeviceData _vkDeviceData;
-    ImageViewData _vkImageViewData;
-    std::vector<aura3d::vk::QueueData *> _queueDataFromExclusiveFlags;
     u32 _graphicsIndexFamily = 0;
-    DepthResources _depth;
+    //! Every depth buffer: 32-bit float needs no stencil here and every device can render to it.
+    static constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 
-    //! Opens @p pass on @p framebuffer and the scene's secondary buffer for it; the pipelines follow. @p depthOnly:
-    //! the pass has a depth attachment and nothing else.
-    void _beginPass(VkRenderPass pass, VkFramebuffer framebuffer, VkExtent2D extent, bool clearDepth,
-                    bool depthOnly = false);
-    //! VK_FORMAT_UNDEFINED as @p colour is the depth-only pass of a TextureFormat::Depth target.
-    [[nodiscard]] VkRenderPass _targetRenderPass(VkFormat colour, bool depth);
-    [[nodiscard]] VkRenderPass _buildColourPass(VkFormat colour, bool depth);
-    [[nodiscard]] VkRenderPass _buildDepthOnlyPass();
+    //! What a pass draws into: one colour and one depth attachment at most, either optional.
+    struct PassTarget
+    {
+        PassFormats formats{};
+        VkExtent2D extent{};
+        VkImage colour = VK_NULL_HANDLE; //!< The image that ends up with the picture.
+        VkImageView colourView = VK_NULL_HANDLE;
+        VkImage multisampled = VK_NULL_HANDLE; //!< Drawn into instead, then resolved to colour; null without MSAA.
+        VkImageView multisampledView = VK_NULL_HANDLE;
+        VkImage depth = VK_NULL_HANDLE;
+        VkImageView depthView = VK_NULL_HANDLE;
+        //! The use the pass finds its picture in, and leaves it in: Present for the window, Sampled for a target. It
+        //! is the colour image's, or the depth image's where there is no colour.
+        ImageUse rest = ImageUse::Sampled;
+    };
+    //! Transitions @p target's images, begins rendering to them and opens the scene's secondary buffer.
+    void _beginPass(const PassTarget &target);
+    //! Opens _sceneCmd for the pass being recorded.
+    void _openSceneCommands();
     void _destroyRenderTargets() noexcept;
 
     struct RenderTarget
     {
         RenderTargetDesc desc{};
         VkExtent2D extent{};
-        TextureHandle colour;
+        TextureHandle colour; //!< The depth image itself for a TextureFormat::Depth target.
         AllocatedImage depth{};
         VkImageView depthView = VK_NULL_HANDLE;
-        VkFramebuffer framebuffer = VK_NULL_HANDLE;
-        VkRenderPass pass = VK_NULL_HANDLE;
+        PassFormats formats{};
     };
     std::vector<RenderTarget> _renderTargets; //! handle - 1 == index
 
@@ -353,7 +376,7 @@ class VulkanRenderer : public IRenderer
     void _destroyKernel(ComputeKernel &kernel) noexcept;
     void _destroyCompute() noexcept;
 
-    //! createPipeline()'s pipelines: a manager each, with a variant per render pass.
+    //! createPipeline()'s pipelines: a manager each.
     struct CustomPipeline
     {
         std::unique_ptr<aura3d::vk::VkGraphicsPipelineManager> manager;
@@ -361,10 +384,6 @@ class VulkanRenderer : public IRenderer
         u32 buffers = 0;
         u32 constantBytes = 0;
         VertexInput input = VertexInput::Mesh;
-        std::vector<VkVertexInputBindingDescription> bindings;
-        AttributeDescriptionArray<VkVertexInputAttributeDescription> attributes{};
-        u32 attributeCount = 0;
-        PipelineOptions options{};
     };
     std::vector<CustomPipeline> _customPipelines; //! handle - 1 == index
     //! The pools the draws' descriptor sets come from, per frame in flight: another is added when one runs out, and
@@ -378,45 +397,26 @@ class VulkanRenderer : public IRenderer
         std::array<VkDescriptorSet, 2> sets{};
     } _lastCustomSet;
     std::vector<std::byte> _customConstants; //! drawPipeline()'s constants, padded to the pipeline's size.
-    //! (Re)creates @p pipeline for the window's pass, and its variants for every target's.
-    void _buildCustomPipeline(CustomPipeline &pipeline);
     //! False when a set could not be allocated.
     [[nodiscard]] bool _customSetsFor(const CustomPipeline &pipeline, u32 index, const PipelineDraw &draw);
     [[nodiscard]] VkDescriptorSet _allocateCustomSet(VkDescriptorSetLayout layout, u32 descriptors);
     void _resetCustomPool();
     void _destroyCustomPipelines() noexcept;
-    //! @p target's colour (in its old slot, if it has one), depth and framebuffer for its desc.
+    //! @p target's colour (in its old slot, if it has one) and depth images for its desc.
     bool _buildRenderTarget(RenderTarget &target);
-    //! A TextureFormat::Depth target: its depth image is RenderTarget::colour, and the pass has nothing else.
-    bool _buildDepthTarget(RenderTarget &target);
-    void _destroyTargetAttachments(RenderTarget &target) noexcept;
-    //! One render pass per colour format and depth choice, shared by every target that has them.
-    struct TargetPass
-    {
-        VkFormat colour = VK_FORMAT_UNDEFINED;
-        bool depth = false;
-        VkRenderPass pass = VK_NULL_HANDLE;
-    };
-    std::vector<TargetPass> _targetPasses;
-    //! The pass being recorded, the window's or a target's: what draws bind against and size by.
-    VkRenderPass _passRenderPass = VK_NULL_HANDLE;
-    VkFramebuffer _passFramebuffer = VK_NULL_HANDLE;
-    VkExtent2D _passExtent{};
-    bool _windowPassRecorded = false; //! This frame has begun the swapchain's pass.
+    void _destroyTargetDepth(RenderTarget &target) noexcept;
 
-    MsaaColorResources _msaaColor;
+    //! The formats every pipeline has been built for.
+    std::vector<PassFormats> _passes;
+    PassFormats _windowFormats{};
+    //! The pass being recorded, the window's or a target's: what draws bind against and size by.
+    PassTarget _pass{};
+    bool _windowPassRecorded = false; //! This frame has drawn the window's pass.
+
     VkSampleCountFlagBits _msaaSamples = VK_SAMPLE_COUNT_1_BIT;
 
-    VertexBufferHandle _nextVbHandle{1};
-    IndexBufferHandle _nextIbHandle{1};
-
-    //! Buffers resolved at creation (handle - 1 == index), so a draw is a bounds check and a load
-    //! instead of a string-keyed lookup in the buffer manager.
-    std::vector<VertexBufferInfo> _vbByHandle;
-    std::vector<IndexBufferInfo> _ibByHandle;
-
-    std::vector<VkDescriptorSet> _descSets;      //! set 0: transform, per image
-    std::vector<VkDescriptorSet> _lightDescSets; //! set 2: light, per image
+    std::vector<VkDescriptorSet> _descSets;      //! set 0: transform, per frame slot
+    std::vector<VkDescriptorSet> _lightDescSets; //! set 2: light, per frame slot
 
     /*
      * Every texture in one bindless combined-image-sampler array, shared by the
@@ -437,24 +437,6 @@ class VulkanRenderer : public IRenderer
     //! records into. Defined in VkCommandRecordingContext.h so the batched path
     //! uses the identical type, one instance per command buffer.
     RecordedState _recorded;
-
-    /*
-     * Handle -> resolved-record accessors. Handles are dense 1-based counters,
-     * so the lookup is a bounds check plus an indexed load; each returns
-     * nullptr for a handle that was never created (or was created and failed),
-     * which is exactly the "skip this bind" case the draw path already had.
-     */
-    [[nodiscard]] const VertexBufferInfo *_vertexBufferOf(VertexBufferHandle handle) const noexcept
-    {
-        const size_t index = static_cast<size_t>(handle.value()) - 1;
-        return (isValidHandle(handle) && index < _vbByHandle.size()) ? &_vbByHandle[index] : nullptr;
-    }
-
-    [[nodiscard]] const IndexBufferInfo *_indexBufferOf(IndexBufferHandle handle) const noexcept
-    {
-        const size_t index = static_cast<size_t>(handle.value()) - 1;
-        return (isValidHandle(handle) && index < _ibByHandle.size()) ? &_ibByHandle[index] : nullptr;
-    }
 
     /**
      * @brief Maps a TextureHandle to its slot in the bindless texture table.

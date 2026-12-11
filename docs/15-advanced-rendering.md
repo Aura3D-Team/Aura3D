@@ -82,8 +82,7 @@ and the pass that draws the mesh.
 ```cpp
 ComputeDesc desc{.buffers = 2};
 desc.spirv = cullSpirv;                 // Vulkan
-desc.glsl = cullGlsl;                   // OpenGL 4.3 (desktop)
-desc.msl = cullMsl; desc.mslEntry = "cull";
+desc.wgsl = cullWgsl;                   // WebGPU
 desc.cpu = [](const ComputeInvocation &call) { /* the software backend's version */ };
 const ComputeHandle cull = r.createCompute(desc);
 
@@ -99,8 +98,9 @@ r.drawMeshInstancedIndirect(rock, rockMaterial, instances, args);
 ```
 
 Kernels see their buffers at bindings 0.., and up to 128 bytes of constants
-(push constants on Vulkan, a std140 block at binding 3 on OpenGL, the next
-buffer index on Metal). `tests/shaders/grid.comp` is a complete example: it
+(push constants on Vulkan; in WGSL the buffers are `@group(0)` and the constants
+a uniform at `@group(1) @binding(0)`). `tests/shaders/grid.comp` and
+`grid.comp.wgsl` are a complete example: the kernel
 appends instances and counts them with an atomic, so the GPU decides how many
 are drawn. `readBuffer()` waits for the GPU and is for tests and tools.
 

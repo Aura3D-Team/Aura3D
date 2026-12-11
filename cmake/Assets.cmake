@@ -33,6 +33,10 @@ unset(_aura_ndk_shader_tools)
 # modules are embedded by aura_embed_shaders() (cmake/EmbedShaders.cmake), so a
 # missing compiler only skips this step.
 function(aura_compile_shaders TARGET INPUT_DIR OUTPUT_DIR)
+    if(NOT AURA_ENABLE_VULKAN)
+        return() # only Vulkan reads SPIR-V
+    endif()
+
     file(GLOB _aura_common_shaders CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/resources/shaders/common/*.glsl")
     file(GLOB _aura_shader_sources CONFIGURE_DEPENDS
         "${INPUT_DIR}/*.vert"

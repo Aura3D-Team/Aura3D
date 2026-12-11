@@ -19,9 +19,6 @@
 #include <thread>
 
 #include <glm/gtc/matrix_transform.hpp>
-#ifdef AURA_HAS_OPENGL
-#include <glad/glad.h>
-#endif
 #ifdef AURA_HAS_CPU
 #include "aura/Renderer/Software/CPURenderer.h"
 #endif
@@ -96,6 +93,82 @@ template <class Body> void measure(const char *label, int samples, Body body)
                 times[samples * 99 / 100], allocations, bytes);
 }
 
+/// Reads back what a window pass drew. A GPU backend cannot read its window, so there the same pass is also drawn into
+/// a target of the window's size and encoding, and that is read.
+class WindowProbe
+{
+  public:
+    explicit WindowProbe(IRenderer &renderer) : _renderer(renderer)
+    {
+        if (renderer.getBackendType() != RendererChoice::SOFTWARE)
+            _target = renderer.createRenderTarget({.width = kWidth, .height = kHeight});
+    }
+
+    /// Draws @p pass into the window, inside a frame that began.
+    template <class Pass> void draw(Pass &&pass)
+    {
+        if (isValidHandle(_target))
+        {
+            _renderer.beginRenderPass(_target);
+            pass();
+            _renderer.endRenderPass();
+        }
+        _renderer.beginRenderPass();
+        pass();
+        _renderer.endRenderPass();
+    }
+
+    /// Once the frame ended: whether at() can answer.
+    bool read()
+    {
+#ifdef AURA_HAS_CPU
+        if (_renderer.getBackendType() == RendererChoice::SOFTWARE)
+            return true;
+#endif
+        return isValidHandle(_target) && _renderer.readPixels(_target, _pixels);
+    }
+
+    [[nodiscard]] std::array<int, 3> at(i32 x, i32 y) const
+    {
+#ifdef AURA_HAS_CPU
+        if (_renderer.getBackendType() == RendererChoice::SOFTWARE)
+        {
+            const u32 rgb = static_cast<cpu::CPURenderer &>(_renderer).getFrameBufferManager()->getPixel({x, y}).rgb;
+            return {static_cast<int>(rgb >> 16u & 255u), static_cast<int>(rgb >> 8u & 255u),
+                    static_cast<int>(rgb & 255u)};
+        }
+#endif
+        const u8 *pixel = &_pixels[(static_cast<usize>(y) * kWidth + static_cast<usize>(x)) * 4];
+        return {pixel[0], pixel[1], pixel[2]};
+    }
+
+  private:
+    static constexpr u32 kWidth = 320, kHeight = 240;
+
+    IRenderer &_renderer;
+    RenderTargetHandle _target;
+    std::vector<u8> _pixels = std::vector<u8>(usize{kWidth} * kHeight * 4);
+};
+
+//! A window that waits for the display refuses frames until it has shown the last one, which its events tell it.
+bool beginFrameWhenReady(IRenderer &renderer)
+{
+    const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+    while (!renderer.beginFrame())
+    {
+        if (std::chrono::steady_clock::now() > giveUp)
+            return false;
+        renderer.getWindowManager()->waitEvents(10);
+    }
+    return true;
+}
+
+/// Vulkan and WebGPU clip depth to [0, 1], software to [-1, 1].
+bool clipsZeroToOne(const IRenderer &renderer)
+{
+    return RendererFactory::clipSpaceFor(renderer.getBackendType()) == Camera::ClipSpace::Vulkan;
+}
+
 int main(int argc, char **argv)
 {
     ink::LogManager::getInstance().setGlobalLevel(ink::LogLevel::ERROR);
@@ -129,6 +202,9 @@ int main(int argc, char **argv)
                 return 1;
             config.set(setting::windowBackend, backend);
         }
+        // AURA_BENCH_MSAA=4 gives the window's pass that many samples.
+        if (const char *samples = std::getenv("AURA_BENCH_MSAA"))
+            config.set(setting::rendererMsaa, static_cast<int>(std::strtol(samples, nullptr, 10)));
         Engine engine(config);
         auto &renderer = engine.renderer();
         if (argc > 2 && std::string_view(argv[2]) == "primitives")
@@ -174,8 +250,7 @@ int main(int argc, char **argv)
 
             //! Window pixels with depth, in the backend's clip-space convention: z = 0.5 is
             //! nearer than z = -0.5.
-            const bool depthZeroToOne = renderer.getBackendType() == RendererChoice::VULKAN ||
-                                        renderer.getBackendType() == RendererChoice::METAL;
+            const bool depthZeroToOne = clipsZeroToOne(renderer);
             const glm::mat4 pixels = depthZeroToOne ? glm::orthoRH_ZO(0.0f, 320.0f, 240.0f, 0.0f, -1.0f, 1.0f)
                                                     : glm::orthoRH_NO(0.0f, 320.0f, 240.0f, 0.0f, -1.0f, 1.0f);
             renderer.setLights(std::array{gfx::Light{.type = gfx::LightType::Ambient}});
@@ -207,72 +282,50 @@ int main(int argc, char **argv)
             shapes.rect({256, 24}, {48, 48}, {1, 0, 0, 1});
             shapes.line({280, 16}, {280, 80}, {0, 0, 1, .5f}, 16);
             test::BatchShapes inFront;
+            WindowProbe window{renderer};
             renderer.setClearColor(0, 0, 0, 1);
             u32 rendered = 0;
             u32 checkedPixels = 0;
             for (u32 frame = 0; frame < 12; ++frame)
             {
-                renderer.beginFrame();
-                if (!renderer.frameBegun())
+                if (!beginFrameWhenReady(renderer))
                     continue;
-                renderer.beginRenderPass();
-                renderer.setTransform({glm::mat4{1.0f}, glm::mat4{1.0f}, pixels});
-                renderer.drawMesh(occluderMesh, white);
-                behind.draw(renderer, {}, gfx::BatchSpace::World);
-                //! Projected with this frame's camera, so rebuilt each frame.
-                inFront.clear();
-                inFront.line(pixels, glm::vec2{renderer.renderTargetSize()}, depthZeroToOne, glm::vec3{172, 222, 0.9f},
-                             glm::vec3{198, 222, 0.9f}, {0, 0, 1, 1}, 2);
-                inFront.draw(renderer);
-                // Primitives must select the white fallback after a coverage draw.
-                renderer.drawBatch(textured, texturedIndices, emptyCoverage);
-                shapes.draw(renderer);
-                glm::mat4 shifted{1.0f};
-                shifted[3].x = 100.0f;
-                renderer.setTransform({glm::mat4{1.0f}, shifted, pixels});
-                renderer.drawMesh(occluderMesh, white);
-                renderer.endRenderPass();
+                window.draw(
+                    [&]
+                    {
+                        renderer.setTransform({glm::mat4{1.0f}, glm::mat4{1.0f}, pixels});
+                        renderer.drawMesh(occluderMesh, white);
+                        behind.draw(renderer, {}, gfx::BatchSpace::World);
+                        //! Projected with this frame's camera, so rebuilt each frame.
+                        inFront.clear();
+                        inFront.line(pixels, glm::vec2{renderer.renderTargetSize()}, depthZeroToOne,
+                                     glm::vec3{172, 222, 0.9f}, glm::vec3{198, 222, 0.9f}, {0, 0, 1, 1}, 2);
+                        inFront.draw(renderer);
+                        // Primitives must select the white fallback after a coverage draw.
+                        renderer.drawBatch(textured, texturedIndices, emptyCoverage);
+                        shapes.draw(renderer);
+                        glm::mat4 shifted{1.0f};
+                        shifted[3].x = 100.0f;
+                        renderer.setTransform({glm::mat4{1.0f}, shifted, pixels});
+                        renderer.drawMesh(occluderMesh, white);
+                    });
+                renderer.endFrame();
+                ++rendered;
+                if (!window.read())
+                    return 1;
                 for (const auto &probe : probes)
                 {
-                    std::array<u8, 4> actual{};
-                    bool readable = false;
-#ifdef AURA_HAS_OPENGL
-                    if (renderer.getBackendType() == RendererChoice::OPENGL)
-                    {
-                        glReadPixels(probe.x, 239 - probe.y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, actual.data());
-                        readable = true;
-                    }
-#endif
-#ifdef AURA_HAS_CPU
-                    if (renderer.getBackendType() == RendererChoice::SOFTWARE)
-                    {
-                        const u32 pixel = static_cast<cpu::CPURenderer &>(renderer)
-                                              .getFrameBufferManager()
-                                              ->getPixel({probe.x, probe.y})
-                                              .rgb;
-                        actual = {static_cast<u8>(pixel >> 16), static_cast<u8>(pixel >> 8), static_cast<u8>(pixel),
-                                  static_cast<u8>(pixel >> 24)};
-                        readable = true;
-                    }
-#endif
-                    if (!readable)
-                        continue;
+                    const std::array<int, 3> actual = window.at(probe.x, probe.y);
                     for (usize c = 0; c < 3; ++c)
-                        if (std::abs(int(actual[c]) - int(probe.rgb[c])) > 1)
+                        if (std::abs(actual[c] - int(probe.rgb[c])) > 1)
                         {
-                            std::fprintf(stderr, "PRIMITIVES frame %u pixel (%d,%d): got %u,%u,%u expected %u,%u,%u\n",
+                            std::fprintf(stderr, "PRIMITIVES frame %u pixel (%d,%d): got %d,%d,%d expected %u,%u,%u\n",
                                          frame, probe.x, probe.y, actual[0], actual[1], actual[2], probe.rgb[0],
                                          probe.rgb[1], probe.rgb[2]);
                             return 2;
                         }
                     ++checkedPixels;
                 }
-#ifdef AURA_HAS_OPENGL
-                if (renderer.getBackendType() == RendererChoice::OPENGL && glGetError() != GL_NO_ERROR)
-                    return 2;
-#endif
-                renderer.endFrame();
-                ++rendered;
             }
             std::printf("PRIMITIVES backend=%s rendered_frames=%u checked_pixels=%u\n",
                         RendererChoiceToString(renderer.getBackendType()), rendered, checkedPixels);
@@ -308,16 +361,14 @@ int main(int argc, char **argv)
                 quad.vertices.push_back({{corner, 0.0f}, corner, {1, 1, 1, 1}, {0, 0, 1}});
             quad.indices = {0, 1, 2, 2, 3, 0};
             const MeshHandle mesh = renderer.createMesh(std::move(quad));
-            const bool zeroToOne = renderer.getBackendType() == RendererChoice::VULKAN ||
-                                   renderer.getBackendType() == RendererChoice::METAL;
+            const bool zeroToOne = clipsZeroToOne(renderer);
             const glm::mat4 proj = zeroToOne ? glm::orthoRH_ZO(0.0f, 2.0f, 0.0f, 1.0f, 0.1f, 10.0f)
                                              : glm::orthoRH_NO(0.0f, 2.0f, 0.0f, 1.0f, 0.1f, 10.0f);
             const glm::mat4 view = glm::lookAt(glm::vec3{0, 0, 1}, glm::vec3{0, 0, 0}, glm::vec3{0, 1, 0});
             renderer.setLights(std::array{gfx::Light{.direction = glm::normalize(glm::vec3{1, 0, -0.6f})}});
             for (u32 frame = 0; frame < 2; ++frame)
             {
-                renderer.beginFrame();
-                if (!renderer.frameBegun())
+                if (!beginFrameWhenReady(renderer))
                     continue;
                 renderer.beginRenderPass(target);
                 renderer.setTransform({glm::mat4{1.0f}, view, proj});
@@ -364,29 +415,19 @@ int main(int argc, char **argv)
                 const std::filesystem::path spirvDir = AURA_TEST_SPIRV_DIR, sourceDir = AURA_TEST_SHADER_DIR;
                 const auto vertexSpirv = readFileBytes(spirvDir / (std::string(vert) + ".spv"));
                 const auto fragmentSpirv = readFileBytes(spirvDir / (std::string(frag) + ".spv"));
-                const auto glsl = [&](const char *name)
+                const auto wgsl = [&](const char *name)
                 {
-                    const auto source = readFileBytes(sourceDir / name);
-                    std::string text =
-                        source ? std::string(reinterpret_cast<const char *>(source->data()), source->size()) : "";
-                    text.replace(0, text.find('\n'), "#version 330 core");
-                    return text;
+                    const auto source = readFileBytes(sourceDir / (std::string(name) + ".wgsl"));
+                    return source ? std::string(reinterpret_cast<const char *>(source->data()), source->size())
+                                  : std::string{};
                 };
                 if (vertexSpirv && fragmentSpirv)
                 {
                     desc.vertexSpirv = *vertexSpirv;
                     desc.fragmentSpirv = *fragmentSpirv;
                 }
-                desc.vertexGlsl = glsl(vert);
-                desc.fragmentGlsl = glsl(frag);
-                const auto msl = [&](const char *name)
-                {
-                    const auto source = readFileBytes(sourceDir / (std::string(name) + ".metal"));
-                    return source ? std::string(reinterpret_cast<const char *>(source->data()), source->size())
-                                  : std::string{};
-                };
-                desc.vertexMsl = msl(vert);
-                desc.fragmentMsl = msl(frag);
+                desc.vertexWgsl = wgsl(vert);
+                desc.fragmentWgsl = wgsl(frag);
                 return renderer.createPipeline(desc);
             };
             struct Constants
@@ -403,10 +444,11 @@ int main(int argc, char **argv)
             const PipelineHandle depthOnly =
                 make("pipeline.vert", "depth.frag", {.state = kSolid, .constantBytes = 80});
             const PipelineHandle shade =
-                make("pipeline.vert", "shade.frag", {.state = kSolid, .textures = 1, .constantBytes = 80});
+                make("pipeline.vert", "shade.frag",
+                     {.state = kSolid, .textures = 1, .depthTextures = 1, .constantBytes = 80});
             const PipelineHandle invert =
                 make("fullscreen.vert", "invert.frag",
-                     {.state = PipelineState::None, .input = VertexInput::None, .textures = 1, .constantBytes = 16});
+                     {.state = PipelineState::None, .input = VertexInput::None, .textures = 1});
             if (!isValidHandle(lit) || !isValidHandle(culling) || !isValidHandle(depthOnly) || !isValidHandle(shade) ||
                 !isValidHandle(invert))
             {
@@ -415,8 +457,7 @@ int main(int argc, char **argv)
                 return 1;
             }
 
-            const bool zeroToOne = renderer.getBackendType() == RendererChoice::VULKAN ||
-                                   renderer.getBackendType() == RendererChoice::METAL;
+            const bool zeroToOne = clipsZeroToOne(renderer);
             const f32 z = zeroToOne ? 0.5f : 0.0f; //! Stores 0.5 as depth on either clip convention.
             const auto quad = [](glm::vec2 min, glm::vec2 max, f32 depth)
             {
@@ -466,11 +507,6 @@ int main(int argc, char **argv)
                 renderer.createRenderTarget({.width = kSize, .height = kSize, .format = TextureFormat::Depth});
             const RenderTargetHandle gradient = colourTarget(), culled = colourTarget(), shaded = colourTarget(),
                                      inverted = colourTarget(), shadedBuiltin = colourTarget();
-            if (!isValidHandle(depthMap) && renderer.getBackendType() == RendererChoice::METAL)
-            {
-                std::printf("PIPELINE backend=METAL skipped (no depth targets yet)\n");
-                return 0;
-            }
             if (!isValidHandle(buffer) || !isValidHandle(depthMap) || !isValidHandle(builtinMap) ||
                 !isValidHandle(gradient) || !isValidHandle(culled) || !isValidHandle(shaded) ||
                 !isValidHandle(inverted) || !isValidHandle(shadedBuiltin))
@@ -480,17 +516,12 @@ int main(int argc, char **argv)
             {
                 return std::as_bytes(std::span(&value, 1));
             };
-            //! Every pass but the window's draws into a target, where OpenGL wants its y flipped.
             const std::array litTextures{texture};
             const std::array litBuffers{buffer};
-            const glm::mat4 correction = renderer.clipCorrection(gradient);
-            const Constants constants{correction, {1.0f, 0.5f, 0.0f, 1.0f}};
-            const Constants windowConstants{renderer.clipCorrection(), {1.0f, 0.5f, 0.0f, 1.0f}};
-            const glm::vec4 flip{correction[1][1], 0, 0, 0};
+            const Constants constants{glm::mat4{1.0f}, {1.0f, 0.5f, 0.0f, 1.0f}};
             for (u32 frame = 0; frame < 3; ++frame)
             {
-                renderer.beginFrame();
-                if (!renderer.frameBegun())
+                if (!beginFrameWhenReady(renderer))
                     return 1;
                 renderer.setClearColor(0, 0, 0, 1);
 
@@ -537,7 +568,6 @@ int main(int argc, char **argv)
                 renderer.beginRenderPass(inverted);
                 renderer.drawPipeline({.pipeline = invert,
                                        .vertexCount = 3,
-                                       .constants = bytes(flip),
                                        .textures = std::array{renderer.renderTargetTexture(gradient)}});
                 renderer.endRenderPass();
 
@@ -545,7 +575,7 @@ int main(int argc, char **argv)
                 renderer.beginRenderPass();
                 renderer.drawPipeline({.pipeline = lit,
                                        .mesh = full,
-                                       .constants = bytes(windowConstants),
+                                       .constants = bytes(constants),
                                        .textures = litTextures,
                                        .buffers = litBuffers});
                 renderer.endRenderPass();
@@ -613,8 +643,7 @@ int main(int argc, char **argv)
                 const RenderTargetHandle target = colourTarget();
                 for (u32 frame = 0; frame < 2 && isValidHandle(many) && isValidHandle(target); ++frame)
                 {
-                    renderer.beginFrame();
-                    if (!renderer.frameBegun())
+                    if (!beginFrameWhenReady(renderer))
                         return 1;
                     renderer.setClearColor(0, 0, 0, 1);
                     renderer.beginRenderPass(target);
@@ -652,7 +681,7 @@ int main(int argc, char **argv)
         }
         if (argc > 2 && std::string_view(argv[2]) == "compute")
         {
-            //! tests/shaders/grid.comp fills instances and the draw's count on the GPU; one indirect draw shows them.
+            //! tests/shaders/grid.comp* fills instances and the draw's count on the GPU; one indirect draw shows them.
             if (!INK_FLAG_CHECK(renderer.caps(), RendererCaps::Compute))
             {
                 std::printf("COMPUTE backend=%s skipped (no compute)\n",
@@ -668,32 +697,12 @@ int main(int argc, char **argv)
             };
             const Constants constants{16, 4, 0.5f, 0.15f};
             const auto spirv = readFileBytes(std::filesystem::path(AURA_TEST_SPIRV_DIR) / "grid.comp.spv");
-            const auto source = readFileBytes(std::filesystem::path(AURA_TEST_SHADER_DIR) / "grid.comp");
-            std::string glsl =
-                source ? std::string(reinterpret_cast<const char *>(source->data()), source->size()) : "";
-            glsl.replace(0, glsl.find('\n'), "#version 430");
-            ComputeDesc desc{.buffers = 2, .glsl = glsl};
+            const auto wgsl = readFileBytes(std::filesystem::path(AURA_TEST_SHADER_DIR) / "grid.comp.wgsl");
+            ComputeDesc desc{.buffers = 2};
             if (spirv)
                 desc.spirv = *spirv;
-            desc.msl = R"(#include <metal_stdlib>
-using namespace metal;
-struct Instance { float4x4 model; float4x4 normal; };
-struct DrawArgs { uint indexCount; atomic_uint instanceCount; uint firstIndex; int vertexOffset; uint firstInstance; };
-struct Constants { uint count; uint columns; float spacing; float scale; };
-kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args [[buffer(1)]],
-                 constant Constants &constants [[buffer(2)]], uint i [[thread_position_in_grid]])
-{
-    if (i >= constants.count || (i & 1u) != 0u)
-        return;
-    const uint slot = atomic_fetch_add_explicit(&args.instanceCount, 1u, memory_order_relaxed);
-    const float middle = float(constants.columns - 1u) * 0.5f;
-    const float2 at = (float2(float(i % constants.columns), float(i / constants.columns)) - middle) * constants.spacing;
-    float4x4 model = float4x4(constants.scale);
-    model[3] = float4(at, 0.0f, 1.0f);
-    instances[slot].model = model;
-    instances[slot].normal = float4x4(1.0f);
-})";
-            desc.mslEntry = "grid";
+            if (wgsl)
+                desc.wgsl.assign(reinterpret_cast<const char *>(wgsl->data()), wgsl->size());
             desc.cpu = [](const ComputeInvocation &invocation)
             {
                 Constants c{};
@@ -723,15 +732,13 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
             const MaterialHandle white =
                 renderer.createMaterial({.albedo = renderer.createSolidColorTexture(255, 255, 255)});
             const glm::mat4 view = glm::lookAt(glm::vec3{0, 0, 2}, glm::vec3{0, 0, 0}, glm::vec3{0, 1, 0});
-            const bool zeroToOne = renderer.getBackendType() == RendererChoice::VULKAN ||
-                                   renderer.getBackendType() == RendererChoice::METAL;
+            const bool zeroToOne = clipsZeroToOne(renderer);
             const glm::mat4 proj = zeroToOne ? glm::orthoRH_ZO(-1.0f, 1.0f, -1.0f, 1.0f, 0.1f, 10.0f)
                                              : glm::orthoRH_NO(-1.0f, 1.0f, -1.0f, 1.0f, 0.1f, 10.0f);
             renderer.setLights(std::array{gfx::Light{.direction = {0, 0, -1}}});
             for (u32 frame = 0; frame < 3; ++frame)
             {
-                renderer.beginFrame();
-                if (!renderer.frameBegun())
+                if (!beginFrameWhenReady(renderer))
                     continue;
                 //! The count starts from zero every frame; the kernel adds to it.
                 renderer.updateBuffer(arguments, 0, std::as_bytes(std::span(&empty, 1)));
@@ -770,8 +777,7 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
             quad.indices = {0, 1, 2, 2, 3, 0};
             const MeshHandle mesh = renderer.createMesh(std::move(quad));
             const glm::mat4 view = glm::lookAt(glm::vec3{0, 0, 1}, glm::vec3{0, 0, 0}, glm::vec3{0, 1, 0});
-            const bool zeroToOne = renderer.getBackendType() == RendererChoice::VULKAN ||
-                                   renderer.getBackendType() == RendererChoice::METAL;
+            const bool zeroToOne = clipsZeroToOne(renderer);
             const glm::mat4 proj = zeroToOne ? glm::orthoRH_ZO(-1.0f, 1.0f, -1.0f, 1.0f, 0.1f, 10.0f)
                                              : glm::orthoRH_NO(-1.0f, 1.0f, -1.0f, 1.0f, 0.1f, 10.0f);
             renderer.setLights(std::array{gfx::Light{.direction = {0, 0, -1}, .intensity = 0.5f}});
@@ -814,8 +820,7 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
                 return vertices;
             };
             const MeshHandle mesh = renderer.createMesh(gfx::Mesh3D{quad(0.0f), {0, 1, 2, 2, 3, 0}});
-            const bool zeroToOne = renderer.getBackendType() == RendererChoice::VULKAN ||
-                                   renderer.getBackendType() == RendererChoice::METAL;
+            const bool zeroToOne = clipsZeroToOne(renderer);
             const glm::mat4 proj = zeroToOne ? glm::orthoRH_ZO(0.0f, 2.0f, 0.0f, 1.0f, 0.1f, 10.0f)
                                              : glm::orthoRH_NO(0.0f, 2.0f, 0.0f, 1.0f, 0.1f, 10.0f);
             const glm::mat4 view = glm::lookAt(glm::vec3{0, 0, 1}, glm::vec3{0, 0, 0}, glm::vec3{0, 1, 0});
@@ -823,8 +828,7 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
             bool updated = true;
             for (u32 frame = 0; frame < 3; ++frame)
             {
-                renderer.beginFrame();
-                if (!renderer.frameBegun())
+                if (!beginFrameWhenReady(renderer))
                     continue;
                 if (frame > 0)
                     updated = renderer.updateMesh(mesh, quad(1.0f)) && updated;
@@ -854,8 +858,7 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
             u32 rendered = 0;
             for (u32 frame = 0; frame < 3; ++frame)
             {
-                renderer.beginFrame();
-                if (!renderer.frameBegun())
+                if (!beginFrameWhenReady(renderer))
                     continue;
                 test::drawGoldenScene(renderer, scene, std::getenv("AURA_BENCH_INSTANCED") != nullptr);
                 renderer.endFrame();
@@ -900,12 +903,12 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
                 constexpr std::array<u32, 6> indices{0, 1, 2, 0, 2, 3};
                 renderer.drawBatch(corners, indices, texture);
             };
+            WindowProbe window{renderer};
             renderer.setClearColor(0, 0, 0, 1);
             u32 rendered = 0, checked = 0;
             for (u32 frame = 0; frame < 4; ++frame)
             {
-                renderer.beginFrame();
-                if (!renderer.frameBegun())
+                if (!beginFrameWhenReady(renderer))
                     continue;
                 renderer.beginRenderPass(colour);
                 //! A screen batch spans the bound target: these two fill it exactly, half each.
@@ -917,33 +920,19 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
                 renderer.beginRenderPass(hdr);
                 quad({0, 0}, {32, 32}, {0.5f, 0.5f, 0.5f, 1}, {});
                 renderer.endRenderPass();
-                renderer.beginRenderPass();
-                quad({100, 100}, {64, 64}, {1, 1, 1, 1}, renderer.renderTargetTexture(colour));
-                renderer.endRenderPass();
-#ifdef AURA_HAS_OPENGL
-                if (renderer.getBackendType() == RendererChoice::OPENGL)
-                {
-                    std::array<u8, 4> left{}, right{};
-                    glReadPixels(116, 239 - 132, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, left.data());
-                    glReadPixels(148, 239 - 132, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, right.data());
-                    if (left[0] < 250 || left[1] > 5 || right[1] < 250 || right[0] > 5)
-                        return 4;
-                    checked += 2;
-                }
-#endif
-#ifdef AURA_HAS_CPU
-                if (renderer.getBackendType() == RendererChoice::SOFTWARE)
-                {
-                    auto &frameBuffer = *static_cast<cpu::CPURenderer &>(renderer).getFrameBufferManager();
-                    const u32 left = frameBuffer.getPixel({116, 132}).rgb, right = frameBuffer.getPixel({148, 132}).rgb;
-                    if (((left >> 16u) & 255u) < 250 || ((left >> 8u) & 255u) > 5 || ((right >> 8u) & 255u) < 250 ||
-                        ((right >> 16u) & 255u) > 5)
-                        return 4;
-                    checked += 2;
-                }
-#endif
+                window.draw(
+                    [&]
+                    {
+                        quad({100, 100}, {64, 64}, {1, 1, 1, 1}, renderer.renderTargetTexture(colour));
+                    });
                 renderer.endFrame();
                 ++rendered;
+                if (!window.read())
+                    return 1;
+                const std::array<int, 3> left = window.at(116, 132), right = window.at(148, 132);
+                if (left[0] < 250 || left[1] > 5 || right[1] < 250 || right[0] > 5)
+                    return 4;
+                checked += 2;
             }
             std::vector<u8> pixels(usize{64} * 64 * 4), hdrPixels(usize{32} * 32 * 4);
             if (!renderer.readPixels(colour, pixels) || !renderer.readPixels(hdr, hdrPixels))
@@ -1032,41 +1021,28 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
                                     Probe{99, 18, 255, "nearest + repeat: first period light"},
                                     Probe{101, 18, 0, "nearest + repeat: second period dark"},
                                     Probe{103, 18, 255, "nearest + repeat: second period light"}};
+            WindowProbe window{renderer};
             renderer.setClearColor(0, 0, 0, 1);
             u32 rendered = 0, checked = 0;
             for (u32 frame = 0; frame < 6; ++frame)
             {
-                renderer.beginFrame();
-                if (!renderer.frameBegun())
+                if (!beginFrameWhenReady(renderer))
                     continue;
-                renderer.beginRenderPass();
-                quad({16, 16}, 4, 1, srgb);
-                quad({40, 40}, 4, 1, mipped);
-                quad({64, 16}, 4, 1, hdr);
-                quad({96, 16}, 16, 4, repeat);
-                renderer.endRenderPass();
+                window.draw(
+                    [&]
+                    {
+                        quad({16, 16}, 4, 1, srgb);
+                        quad({40, 40}, 4, 1, mipped);
+                        quad({64, 16}, 4, 1, hdr);
+                        quad({96, 16}, 16, 4, repeat);
+                    });
+                renderer.endFrame();
+                ++rendered;
+                if (!window.read())
+                    return 1;
                 for (const Probe &probe : probes)
                 {
-                    int actual = -1;
-#ifdef AURA_HAS_OPENGL
-                    if (renderer.getBackendType() == RendererChoice::OPENGL)
-                    {
-                        std::array<u8, 4> pixel{};
-                        glReadPixels(probe.x, 239 - probe.y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
-                        actual = pixel[0];
-                    }
-#endif
-#ifdef AURA_HAS_CPU
-                    if (renderer.getBackendType() == RendererChoice::SOFTWARE)
-                        actual = static_cast<int>((static_cast<cpu::CPURenderer &>(renderer)
-                                                       .getFrameBufferManager()
-                                                       ->getPixel({probe.x, probe.y})
-                                                       .rgb >>
-                                                   16u) &
-                                                  0xFFu);
-#endif
-                    if (actual < 0)
-                        continue;
+                    const int actual = window.at(probe.x, probe.y)[0];
                     if (std::abs(actual - probe.value) > 2)
                     {
                         std::fprintf(stderr, "TEXTURES %s at (%d,%d): got %d expected %d\n", probe.what, probe.x,
@@ -1075,8 +1051,6 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
                     }
                     ++checked;
                 }
-                renderer.endFrame();
-                ++rendered;
             }
             std::printf("TEXTURES backend=%s rendered_frames=%u checked_pixels=%u\n",
                         RendererChoiceToString(renderer.getBackendType()), rendered, checked);
@@ -1095,8 +1069,18 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
                                     gfx::Light{.type = gfx::LightType::Ambient, .color = tint, .intensity = 0.1f}};
             const glm::vec3 normal =
                 glm::normalize(glm::transpose(glm::inverse(glm::mat3(model))) * glm::vec3{0, 0, 1});
-            const f32 lighting =
-                lights[1].intensity + std::max(glm::dot(normal, -lights[0].direction), 0.0f) * lights[0].intensity;
+            const glm::vec3 toLight = -lights[0].direction;
+            const f32 nDotL = glm::dot(normal, toLight);
+            //! common/pbr.glsl at roughness 1, where the GGX terms reduce to this; without PBR, Lambert alone.
+            f32 reflected = 1.0f;
+            if (INK_FLAG_CHECK(renderer.caps(), RendererCaps::Pbr))
+            {
+                const glm::vec3 toCamera = glm::normalize(-glm::vec3(model * glm::vec4{0, 0, 0.5f, 1}));
+                const f32 vDotH = std::max(glm::dot(toCamera, glm::normalize(toLight + toCamera)), 0.0f);
+                const f32 fresnel = 0.04f + 0.96f * std::pow(1.0f - vDotH, 5.0f);
+                reflected = 1.0f - fresnel + fresnel * 0.5f / (nDotL + std::max(glm::dot(normal, toCamera), 1e-4f));
+            }
+            const f32 lighting = lights[1].intensity + nDotL * lights[0].intensity * reflected;
             const auto encode = [](f32 linear)
             {
                 linear = std::min(linear, 1.0f);
@@ -1119,52 +1103,33 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
             const auto white = renderer.createSolidColorTexture(255, 255, 255, 255);
             renderer.setLights(lights);
             renderer.setClearColor(0, 0, 0, 1);
-            std::array<u8, 4> actual{};
-            bool readable = false;
+            WindowProbe window{renderer};
             for (u32 frame = 0; frame < 3; ++frame)
             {
-                renderer.beginFrame();
-                if (!renderer.frameBegun())
+                if (!beginFrameWhenReady(renderer))
                     continue;
-                renderer.beginRenderPass();
-                renderer.setTransform({model, glm::mat4{1.0f}, glm::mat4{1.0f}});
-                renderer.drawMesh(mesh, white);
-                renderer.endRenderPass();
-#ifdef AURA_HAS_OPENGL
-                if (renderer.getBackendType() == RendererChoice::OPENGL)
-                {
-                    glReadPixels(probeX, 239 - probeY, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, actual.data());
-                    readable = true;
-                }
-#endif
-#ifdef AURA_HAS_CPU
-                if (renderer.getBackendType() == RendererChoice::SOFTWARE)
-                {
-                    const u32 pixel = static_cast<cpu::CPURenderer &>(renderer)
-                                          .getFrameBufferManager()
-                                          ->getPixel({probeX, probeY})
-                                          .rgb;
-                    actual = {static_cast<u8>(pixel >> 16), static_cast<u8>(pixel >> 8), static_cast<u8>(pixel), 255};
-                    readable = true;
-                }
-#endif
+                window.draw(
+                    [&]
+                    {
+                        renderer.setTransform({model, glm::mat4{1.0f}, glm::mat4{1.0f}});
+                        renderer.drawMesh(mesh, white);
+                    });
                 renderer.endFrame();
             }
-            // Other backends are read from a screenshot at the probe pixel.
-            std::printf("LIGHTING backend=%s probe=%d,%d expected=%d,%d,%d",
+            if (!window.read())
+                return 1;
+            const std::array<int, 3> actual = window.at(probeX, probeY);
+            std::printf("LIGHTING backend=%s probe=%d,%d expected=%d,%d,%d got=%d,%d,%d\n",
                         RendererChoiceToString(renderer.getBackendType()), probeX, probeY, expected[0], expected[1],
-                        expected[2]);
-            if (!readable)
-                return std::printf("\n"), 0;
-            std::printf(" got=%u,%u,%u\n", actual[0], actual[1], actual[2]);
+                        expected[2], actual[0], actual[1], actual[2]);
             for (usize c = 0; c < 3; ++c)
-                if (std::abs(int(actual[c]) - expected[c]) > 1)
+                if (std::abs(actual[c] - expected[c]) > 1)
                     return 2;
             return 0;
         }
         if (argc > 2 && std::string_view(argv[2]) == "coverage")
         {
-            // Screenshot swatches: black, black, half-green (188: linear blend, sRGB storage), green, magenta;
+            // Swatches: black, black, half-green (188: linear blend, sRGB storage), green, magenta;
             // the second row samples a large atlas after upload-slot rotation.
             const auto untouched = renderer.createCoverageTexture(7, 3);
             const auto coverage = renderer.createCoverageTexture(7, 3);
@@ -1177,22 +1142,16 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
             const std::vector<u8> full(usize{2048} * 2048, 255);
             const std::vector<u8> edge(2045, 255);
             const std::array<u32, 6> indices{0, 1, 2, 2, 3, 0};
-#ifdef AURA_HAS_OPENGL
-            VertexBufferHandle sceneVertices;
-            IndexBufferHandle sceneIndices;
-            if (renderer.getBackendType() == RendererChoice::OPENGL)
-            {
-                // The lower middle swatch is a scene draw after the UI, with
-                // its texture bound before the UI overwrites texture unit 0.
-                std::vector<gfx::Vertex3D> vertices;
-                for (const glm::vec2 p : {glm::vec2{88, 112}, {136, 112}, {136, 160}, {136, 160}, {88, 160}, {88, 112}})
-                    vertices.push_back({{p.x / 160 - 1, 1 - p.y / 120, 0}, {.5f, .5f}, {1, 1, 1, 1}, {0, 0, 1}});
-                sceneVertices = renderer.createVertexBuffer(std::move(vertices));
-                sceneIndices = renderer.createIndexBuffer(std::vector<u32>{0, 1, 2, 3, 4, 5});
-                renderer.setLights(std::array{gfx::Light{.type = gfx::LightType::Ambient}});
-                renderer.setTransform({glm::mat4{1}, glm::mat4{1}, glm::mat4{1}});
-            }
-#endif
+            // The lower middle swatch is a scene draw after the UI, with its texture bound before the UI draws with
+            // others.
+            std::vector<gfx::Vertex3D> vertices;
+            for (const glm::vec2 p : {glm::vec2{88, 112}, {88, 160}, {136, 160}, {136, 160}, {136, 112}, {88, 112}})
+                vertices.push_back({{p.x / 160 - 1, 1 - p.y / 120, 0}, {.5f, .5f}, {1, 1, 1, 1}, {0, 0, 1}});
+            const VertexBufferHandle sceneVertices = renderer.createVertexBuffer(std::move(vertices));
+            const IndexBufferHandle sceneIndices = renderer.createIndexBuffer(std::vector<u32>{0, 1, 2, 3, 4, 5});
+            renderer.setLights(std::array{gfx::Light{.type = gfx::LightType::Ambient}});
+            renderer.setTransform({glm::mat4{1}, glm::mat4{1}, glm::mat4{1}});
+            WindowProbe window{renderer};
             const auto swatch = [&](TextureHandle texture, f32 x, f32 y, glm::vec2 uv, glm::vec4 color)
             {
                 const std::array<gfx::BatchVertex, 4> quad{{{{x, y, 0}, uv, color},
@@ -1205,8 +1164,7 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
             u32 rendered = 0;
             for (u32 frame = 0; frame < 12; ++frame)
             {
-                renderer.beginFrame();
-                if (!renderer.frameBegun())
+                if (!beginFrameWhenReady(renderer))
                     continue;
                 for (u32 batch = 0; batch < 4; ++batch)
                 {
@@ -1226,50 +1184,45 @@ kernel void grid(device Instance *instances [[buffer(0)]], device DrawArgs &args
                     renderer.updateCoverageTextureRegion(coverage, 1, 0, UINT32_MAX, 1, patch.data());
                     renderer.updateCoverageTextureRegion(coverage, 0, 0, 7, UINT32_MAX, patch.data());
                 }
-                renderer.beginRenderPass();
-#ifdef AURA_HAS_OPENGL
-                if (renderer.getBackendType() == RendererChoice::OPENGL)
-                    renderer.bindTexture(rgba);
-#endif
-                swatch(untouched, 16, 32, {.5f, .5f}, {0, 1, 0, 1});
-                for (u32 i = 0; i < 3; ++i)
-                    swatch(coverage, 72 + 56 * static_cast<f32>(i), 32, {(1.5f + static_cast<f32>(i)) / 7.0f, .5f},
-                           {0, 1, 0, 1});
-                swatch(rgba, 240, 32, {.5f, .5f}, {1, 1, 1, 1});
-                swatch(large, 16, 112, {.5f, .5f}, {0, 1, 0, 1});
-#ifdef AURA_HAS_OPENGL
-                if (renderer.getBackendType() == RendererChoice::OPENGL)
-                {
-                    renderer.bindVertexBuffer(sceneVertices);
-                    renderer.bindIndexBuffer(sceneIndices);
-                    if (frame % 2 == 0)
-                        renderer.drawIndexed(6);
-                    else
-                        renderer.draw(6);
-
-                    const auto checkPixel = [&](i32 x, i32 y, std::array<u8, 3> expected)
+                window.draw(
+                    [&]
                     {
-                        std::array<u8, 4> actual{};
-                        glReadPixels(x, 239 - y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, actual.data());
-                        for (usize c = 0; c < 3; ++c)
-                            if (std::abs(int(actual[c]) - int(expected[c])) > 1)
-                            {
-                                std::fprintf(stderr, "COVERAGE pixel (%d,%d): got %u,%u,%u expected %u,%u,%u\n", x, y,
-                                             actual[0], actual[1], actual[2], expected[0], expected[1], expected[2]);
-                                return false;
-                            }
-                        return true;
-                    };
-                    if (!checkPixel(40, 56, {0, 0, 0}) || !checkPixel(96, 56, {0, 0, 0}) ||
-                        !checkPixel(152, 56, {0, 188, 0}) || !checkPixel(208, 56, {0, 255, 0}) ||
-                        !checkPixel(264, 56, {255, 0, 255}) || !checkPixel(40, 136, {0, 255, 0}) ||
-                        !checkPixel(112, 136, {255, 0, 255}) || glGetError() != GL_NO_ERROR)
-                        return 2;
-                }
-#endif
-                renderer.endRenderPass();
+                        renderer.bindTexture(rgba);
+                        swatch(untouched, 16, 32, {.5f, .5f}, {0, 1, 0, 1});
+                        for (u32 i = 0; i < 3; ++i)
+                            swatch(coverage, 72 + 56 * static_cast<f32>(i), 32,
+                                   {(1.5f + static_cast<f32>(i)) / 7.0f, .5f}, {0, 1, 0, 1});
+                        swatch(rgba, 240, 32, {.5f, .5f}, {1, 1, 1, 1});
+                        swatch(large, 16, 112, {.5f, .5f}, {0, 1, 0, 1});
+                        renderer.bindVertexBuffer(sceneVertices);
+                        renderer.bindIndexBuffer(sceneIndices);
+                        if (frame % 2 == 0)
+                            renderer.drawIndexed(6);
+                        else
+                            renderer.draw(6);
+                    });
                 renderer.endFrame();
                 ++rendered;
+                if (!window.read())
+                    return 1;
+                const auto checkPixel = [&](i32 x, i32 y, std::array<int, 3> expected)
+                {
+                    const std::array<int, 3> actual = window.at(x, y);
+                    for (usize c = 0; c < 3; ++c)
+                        if (std::abs(actual[c] - expected[c]) > 1)
+                        {
+                            std::fprintf(stderr, "COVERAGE frame %u pixel (%d,%d): got %d,%d,%d expected %d,%d,%d\n",
+                                         frame, x, y, actual[0], actual[1], actual[2], expected[0], expected[1],
+                                         expected[2]);
+                            return false;
+                        }
+                    return true;
+                };
+                if (!checkPixel(40, 56, {0, 0, 0}) || !checkPixel(96, 56, {0, 0, 0}) ||
+                    !checkPixel(152, 56, {0, 188, 0}) || !checkPixel(208, 56, {0, 255, 0}) ||
+                    !checkPixel(264, 56, {255, 0, 255}) || !checkPixel(40, 136, {0, 255, 0}) ||
+                    !checkPixel(112, 136, {255, 0, 255}))
+                    return 2;
             }
             std::printf("COVERAGE backend=%s rendered_frames=%u\n", RendererChoiceToString(renderer.getBackendType()),
                         rendered);

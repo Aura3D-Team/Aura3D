@@ -107,26 +107,6 @@ class VkDeviceManager
     }
 
     /**
-     * @brief Whether the selected physical device supports the three Vulkan 1.2
-     * descriptor-indexing features the bindless texture array (VulkanRenderer's
-     * set 1) needs: descriptorBindingPartiallyBound, runtimeDescriptorArray and
-     * descriptorBindingSampledImageUpdateAfterBind.
-     *
-     * Always true once the constructor returns: unlike bufferDeviceAddress,
-     * there is no fallback path for this feature set, so _setBestDevice()
-     * throws AuraException immediately if the selected device lacks one
-     * rather than leaving a VkDeviceManager whose caller can be surprised
-     * by it later. Kept as a query (rather than just documenting the
-     * precondition) so callers can still assert/log the reason explicitly.
-     *
-     * @return true if all three features were supported and enabled.
-     */
-    [[nodiscard]] bool supportsBindlessTextures() const
-    {
-        return _bindlessTexturesSupported;
-    }
-
-    /**
      * @brief Number of texture slots the bindless table may actually declare
      *        on this device.
      *
@@ -159,7 +139,6 @@ class VkDeviceManager
     VkPhysicalDeviceProperties _deviceProperties; ///< Store best physical device properties
     VkPhysicalDeviceFeatures _deviceFeatures;     ///< Store best physical device features
     bool _bufferDeviceAddressSupported = false;   ///< See supportsBufferDeviceAddress()
-    bool _bindlessTexturesSupported = false;      ///< See supportsBindlessTextures()
     u32 _maxBindlessTextures = 0;                 ///< See maxBindlessTextures()
     f32 _maxSamplerAnisotropy = 1.0f;             ///< See maxSamplerAnisotropy()
     u32 _physicaldeviceCount;                     ///< Number of available physical devices

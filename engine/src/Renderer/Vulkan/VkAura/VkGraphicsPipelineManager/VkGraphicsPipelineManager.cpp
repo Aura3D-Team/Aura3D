@@ -13,7 +13,7 @@ namespace vk
 
 VkGraphicsPipelineManager::VkGraphicsPipelineManager(const std::string &shader_vert_spv,
                                                      const std::string &shader_frag_spv, VkDevice *device)
-    : VkPipelineManager(device), _shaderManager(VkShaderManager(device))
+    : _device(device), _shaderManager(VkShaderManager(device))
 {
     _shaderManager.createVertShaderModule(shader_vert_spv);
     _shaderManager.createFragShaderModule(shader_frag_spv);
@@ -22,7 +22,7 @@ VkGraphicsPipelineManager::VkGraphicsPipelineManager(const std::string &shader_v
 
 VkGraphicsPipelineManager::VkGraphicsPipelineManager(const unsigned char *vertData, u32 vertSize,
                                                      const unsigned char *fragData, u32 fragSize, VkDevice *device)
-    : VkPipelineManager(device), _shaderManager(VkShaderManager(device))
+    : _device(device), _shaderManager(VkShaderManager(device))
 {
     _shaderManager.createVertShaderModuleFromMemory(vertData, vertSize);
     _shaderManager.createFragShaderModuleFromMemory(fragData, fragSize);
@@ -83,13 +83,9 @@ VkGraphicsPipelineManager::~VkGraphicsPipelineManager()
 {
     destroyPipelines();
 
-    // Clean up descriptor set layouts
     for (auto &pair : _descriptorSetLayouts)
-    {
         vkDestroyDescriptorSetLayout(*_device, pair.second, nullptr);
-    }
-
-    // Base class destructor will handle pipeline and pipeline layout
+    vkDestroyPipelineLayout(*_device, _pipelineLayout, nullptr);
     INK_TRACE << "Graphics Pipeline destroyed.";
 }
 
@@ -262,19 +258,14 @@ VkDescriptorSetLayout VkGraphicsPipelineManager::getDescriptorSetLayout(u32 setI
     return VK_NULL_HANDLE;
 }
 
-void VkGraphicsPipelineManager::createPipeline(
-    VkRenderPass renderPass, VkExtent2D extent,
-    const std::vector<VkVertexInputBindingDescription> &vertexBindingDescArray,
-    const AttributeDescriptionArray<VkVertexInputAttributeDescription> &vertexAttributeDescArray,
-    u32 attributeDescriptionCount, const PipelineOptions &options)
+void VkGraphicsPipelineManager::describe(std::vector<VkVertexInputBindingDescription> bindings,
+                                         const AttributeDescriptionArray<VkVertexInputAttributeDescription> &attributes,
+                                         u32 attributeCount, const PipelineOptions &options)
 {
-    destroyPipelines();
-    _inputs = {extent, vertexBindingDescArray, vertexAttributeDescArray, attributeDescriptionCount, options};
-    _mainPass = renderPass;
-    _mainPipeline = build(renderPass, options);
-    for (auto &[pass, pipeline] : _variants)
-        pipeline = buildVariant(pass);
-    _pipeline = _mainPipeline;
+    _bindings = std::move(bindings);
+    _attributes = attributes;
+    _attributeCount = attributeCount;
+    _options = options;
 }
 
 bool VkGraphicsPipelineManager::reloadShaders(std::span<const std::byte> vertSpirv,
@@ -295,8 +286,7 @@ bool VkGraphicsPipelineManager::reloadShaders(std::span<const std::byte> vertSpi
     //! The new modules and pipelines are built beside the old, so a rejected shader leaves the running one.
     VkShaderManager next(_device);
     const std::array<VkPipelineShaderStageCreateInfo, 2> previous = _shaderStages;
-    VkPipeline main = VK_NULL_HANDLE;
-    std::vector<std::pair<VkRenderPass, VkPipeline>> variants;
+    std::vector<std::pair<PassFormats, VkPipeline>> pipelines;
     try
     {
         next.createVertShaderModuleFromMemory(reinterpret_cast<const unsigned char *>(vertSpirv.data()),
@@ -305,89 +295,52 @@ bool VkGraphicsPipelineManager::reloadShaders(std::span<const std::byte> vertSpi
                                               static_cast<u32>(fragSpirv.size()));
         _shaderStages[0].module = next.getVertShaderModule();
         _shaderStages[1].module = next.getFragShaderModule();
-        if (_mainPass != VK_NULL_HANDLE)
-        {
-            main = build(_mainPass, _inputs.options);
-            for (const auto &[pass, pipeline] : _variants)
-                variants.emplace_back(pass, buildVariant(pass));
-        }
+        pipelines.reserve(_pipelines.size());
+        for (const auto &[pass, pipeline] : _pipelines)
+            pipelines.emplace_back(pass, build(pass));
     }
     catch (const std::exception &error)
     {
         INK_ERROR << "VkGraphicsPipelineManager: reloaded shaders rejected: " << error.what();
         _shaderStages = previous;
-        if (main != VK_NULL_HANDLE)
-            vkDestroyPipeline(*_device, main, nullptr);
-        for (const auto &[pass, pipeline] : variants)
+        for (const auto &[pass, pipeline] : pipelines)
             vkDestroyPipeline(*_device, pipeline, nullptr);
         return false;
     }
     destroyPipelines();
-    _mainPipeline = _pipeline = main;
-    _variants = std::move(variants);
+    _pipelines = std::move(pipelines);
     //! next now owns, and destroys, the old modules.
     std::swap(_shaderManager.getVertShaderModule(), next.getVertShaderModule());
     std::swap(_shaderManager.getFragShaderModule(), next.getFragShaderModule());
     return true;
 }
 
-void VkGraphicsPipelineManager::addVariant(VkRenderPass renderPass, u32 colorAttachments)
+void VkGraphicsPipelineManager::addPass(const PassFormats &pass)
 {
-    if (colorAttachments != _inputs.options.colorAttachments)
-        _variantColour[renderPass] = colorAttachments;
-    if (renderPass == _mainPass || std::ranges::any_of(_variants,
-                                                       [&](const auto &variant)
-                                                       {
-                                                           return variant.first == renderPass;
-                                                       }))
+    if (std::ranges::contains(_pipelines, pass, &std::pair<PassFormats, VkPipeline>::first))
         return;
-    _variants.emplace_back(renderPass, _mainPipeline != VK_NULL_HANDLE ? buildVariant(renderPass) : VK_NULL_HANDLE);
+    _pipelines.reserve(_pipelines.size() + 1);
+    _pipelines.emplace_back(pass, build(pass));
 }
 
-void VkGraphicsPipelineManager::selectPass(VkRenderPass renderPass) noexcept
+void VkGraphicsPipelineManager::selectPass(const PassFormats &pass) noexcept
 {
-    _pipeline = _mainPipeline;
-    for (const auto &[pass, pipeline] : _variants)
-        if (pass == renderPass)
-            _pipeline = pipeline;
-}
-
-VkPipeline VkGraphicsPipelineManager::buildVariant(VkRenderPass renderPass)
-{
-    //! Offscreen targets are single-sampled whatever the window's MSAA is.
-    PipelineOptions options = _inputs.options;
-    options.sampleCount = VK_SAMPLE_COUNT_1_BIT;
-    if (const auto colour = _variantColour.find(renderPass); colour != _variantColour.end())
-        options.colorAttachments = colour->second;
-    return build(renderPass, options);
+    const auto found = std::ranges::find(_pipelines, pass, &std::pair<PassFormats, VkPipeline>::first);
+    _pipeline = found != _pipelines.end() ? found->second : VK_NULL_HANDLE;
 }
 
 void VkGraphicsPipelineManager::destroyPipelines() noexcept
 {
-    if (_mainPipeline != VK_NULL_HANDLE)
-        vkDestroyPipeline(*_device, _mainPipeline, nullptr);
-    for (auto &[pass, pipeline] : _variants)
-        if (pipeline != VK_NULL_HANDLE)
-        {
-            vkDestroyPipeline(*_device, pipeline, nullptr);
-            pipeline = VK_NULL_HANDLE;
-        }
-    _mainPipeline = VK_NULL_HANDLE;
-    //! The base class destroys _pipeline, which only ever aliases one of the above.
+    for (const auto &[pass, pipeline] : _pipelines)
+        vkDestroyPipeline(*_device, pipeline, nullptr);
+    _pipelines.clear();
     _pipeline = VK_NULL_HANDLE;
 }
 
-VkPipeline VkGraphicsPipelineManager::build(VkRenderPass renderPass, const PipelineOptions &options)
+VkPipeline VkGraphicsPipelineManager::build(const PassFormats &pass)
 {
-    const VkExtent2D extent = _inputs.extent;
-    const std::vector<VkVertexInputBindingDescription> &vertexBindingDescArray = _inputs.bindings;
-    const AttributeDescriptionArray<VkVertexInputAttributeDescription> &vertexAttributeDescArray = _inputs.attributes;
-    const u32 attributeDescriptionCount = _inputs.attributeCount;
-
     if (_descriptorSetLayouts.empty())
-    {
         createDescriptorSetLayouts();
-    }
 
     VkGraphicsPipelineCreateInfo pipelineInfo = {};
     pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -397,29 +350,16 @@ VkPipeline VkGraphicsPipelineManager::build(VkRenderPass renderPass, const Pipel
     // Vertex input state
     VkPipelineVertexInputStateCreateInfo vertexInputInfo = {};
     vertexInputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vertexInputInfo.vertexBindingDescriptionCount = static_cast<u32>(vertexBindingDescArray.size());
-    vertexInputInfo.pVertexBindingDescriptions = vertexBindingDescArray.data();
-    vertexInputInfo.vertexAttributeDescriptionCount = attributeDescriptionCount;
-    vertexInputInfo.pVertexAttributeDescriptions = vertexAttributeDescArray.data();
+    vertexInputInfo.vertexBindingDescriptionCount = static_cast<u32>(_bindings.size());
+    vertexInputInfo.pVertexBindingDescriptions = _bindings.data();
+    vertexInputInfo.vertexAttributeDescriptionCount = _attributeCount;
+    vertexInputInfo.pVertexAttributeDescriptions = _attributes.data();
 
     // Input assembly state
     VkPipelineInputAssemblyStateCreateInfo inputAssembly = {};
     inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
     inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     inputAssembly.primitiveRestartEnable = VK_FALSE;
-
-    // Viewport and scissor
-    VkViewport viewport = {};
-    viewport.x = 0.0f;
-    viewport.y = 0.0f;
-    viewport.width = static_cast<f32>(extent.width);
-    viewport.height = static_cast<f32>(extent.height);
-    viewport.minDepth = 0.0f;
-    viewport.maxDepth = 1.0f;
-
-    VkRect2D scissor = {};
-    scissor.offset = {0, 0};
-    scissor.extent = extent;
 
     // Dynamic state
     VkPipelineDynamicStateCreateInfo dynamicState = {};
@@ -431,9 +371,7 @@ VkPipeline VkGraphicsPipelineManager::build(VkRenderPass renderPass, const Pipel
     VkPipelineViewportStateCreateInfo viewportState = {};
     viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
     viewportState.viewportCount = 1;
-    viewportState.pViewports = &viewport; // Will be dynamic
-    viewportState.scissorCount = 1;
-    viewportState.pScissors = &scissor; // Will be dynamic
+    viewportState.scissorCount = 1; // Both dynamic: see cmdSetViewportAndScissor()
 
     // Rasterization state
     VkPipelineRasterizationStateCreateInfo rasterizer = {};
@@ -444,10 +382,9 @@ VkPipeline VkGraphicsPipelineManager::build(VkRenderPass renderPass, const Pipel
     //! Screen-space overlay quads have no meaningful facing, so culling them
     //! would drop whichever winding the batch happened to emit.
     rasterizer.cullMode =
-        INK_FLAG_CHECK(options.state, PipelineState::CullBackFaces) ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+        INK_FLAG_CHECK(_options.state, PipelineState::CullBackFaces) ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
     /*
-     * The dynamic viewport this pipeline is bound with (cmdIndexedDraw() /
-     * cmdDraw()) uses a negative height to flip Y into GLM's convention (see
+     * The dynamic viewport (cmdSetViewportAndScissor()) uses a negative height to flip Y into GLM's convention (see
      * the comment there). That flip mirrors every triangle's 2D footprint in
      * framebuffer space, which reverses the winding the rasterizer measures:
      * geometry authored clockwise now arrives counter-clockwise on screen.
@@ -468,7 +405,7 @@ VkPipeline VkGraphicsPipelineManager::build(VkRenderPass renderPass, const Pipel
     VkPipelineMultisampleStateCreateInfo multisampling = {};
     multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     multisampling.sampleShadingEnable = VK_FALSE;
-    multisampling.rasterizationSamples = options.sampleCount;
+    multisampling.rasterizationSamples = pass.samples;
     multisampling.minSampleShading = 1.0f;          // Optional
     multisampling.pSampleMask = nullptr;            // Optional
     multisampling.alphaToCoverageEnable = VK_FALSE; // Optional
@@ -478,11 +415,11 @@ VkPipeline VkGraphicsPipelineManager::build(VkRenderPass renderPass, const Pipel
     VkPipelineColorBlendAttachmentState colorBlendAttachment = {};
     colorBlendAttachment.colorWriteMask =
         VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    colorBlendAttachment.blendEnable = INK_FLAG_CHECK(options.state, PipelineState::AlphaBlend) ? VK_TRUE : VK_FALSE;
+    colorBlendAttachment.blendEnable = INK_FLAG_CHECK(_options.state, PipelineState::AlphaBlend) ? VK_TRUE : VK_FALSE;
     colorBlendAttachment.colorBlendOp = VK_BLEND_OP_ADD;
     colorBlendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
 
-    if (INK_FLAG_CHECK(options.state, PipelineState::AlphaBlend))
+    if (INK_FLAG_CHECK(_options.state, PipelineState::AlphaBlend))
     {
         /*
          * Straight (non-premultiplied) source-over:
@@ -510,20 +447,20 @@ VkPipeline VkGraphicsPipelineManager::build(VkRenderPass renderPass, const Pipel
     colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     colorBlending.logicOpEnable = VK_FALSE;
     colorBlending.logicOp = VK_LOGIC_OP_COPY;
-    colorBlending.attachmentCount = options.colorAttachments;
+    colorBlending.attachmentCount = pass.colourCount();
     colorBlending.pAttachments = &colorBlendAttachment;
     colorBlending.blendConstants[0] = 0.0f; // Optional
     colorBlending.blendConstants[1] = 0.0f; // Optional
     colorBlending.blendConstants[2] = 0.0f; // Optional
     colorBlending.blendConstants[3] = 0.0f; // Optional
 
-    // Depth stencil state (only meaningful when render pass has a depth attachment)
+    // Depth stencil state (ignored by a pass without a depth attachment)
     VkPipelineDepthStencilStateCreateInfo depthStencil = {};
     depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-    depthStencil.depthTestEnable = INK_FLAG_CHECK(options.state, PipelineState::DepthTest) ? VK_TRUE : VK_FALSE;
+    depthStencil.depthTestEnable = INK_FLAG_CHECK(_options.state, PipelineState::DepthTest) ? VK_TRUE : VK_FALSE;
     depthStencil.depthWriteEnable =
-        INK_FLAG_CHECK(options.state, PipelineState::DepthTest | PipelineState::DepthWrite) ? VK_TRUE : VK_FALSE;
-    depthStencil.depthCompareOp = options.depthCompare;
+        INK_FLAG_CHECK(_options.state, PipelineState::DepthTest | PipelineState::DepthWrite) ? VK_TRUE : VK_FALSE;
+    depthStencil.depthCompareOp = _options.depthCompare;
     depthStencil.depthBoundsTestEnable = VK_FALSE;
     depthStencil.stencilTestEnable = VK_FALSE;
 
@@ -537,13 +474,20 @@ VkPipeline VkGraphicsPipelineManager::build(VkRenderPass renderPass, const Pipel
     pipelineInfo.pColorBlendState = &colorBlending;
     pipelineInfo.pDynamicState = &dynamicState;
     pipelineInfo.layout = _pipelineLayout;
-    pipelineInfo.renderPass = renderPass;
-    pipelineInfo.subpass = 0;
-    pipelineInfo.basePipelineHandle = VK_NULL_HANDLE;
     pipelineInfo.basePipelineIndex = -1;
 
+    //! No VkRenderPass: the formats alone say where this pipeline may draw.
+    //! https://docs.vulkan.org/spec/latest/chapters/pipelines.html#VkPipelineRenderingCreateInfo
+    const VkPipelineRenderingCreateInfo rendering{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+        .colorAttachmentCount = pass.colourCount(),
+        .pColorAttachmentFormats = &pass.colour,
+        .depthAttachmentFormat = pass.depth,
+    };
+    pipelineInfo.pNext = &rendering;
+
     VkPipeline pipeline = VK_NULL_HANDLE;
-    VK_RESULT_CHECK(vkCreateGraphicsPipelines(*_device, options.cache, 1, &pipelineInfo, nullptr, &pipeline));
+    VK_RESULT_CHECK(vkCreateGraphicsPipelines(*_device, _options.cache, 1, &pipelineInfo, nullptr, &pipeline));
     INK_TRACE << "Graphics pipeline created";
     return pipeline;
 }
@@ -575,7 +519,7 @@ void VkGraphicsPipelineManager::cmdSetViewportAndScissor(VkCommandBuffer command
      * ortho() produce -- renders vertically mirrored: geometry below the
      * camera (e.g. a floor) appears at the top of the screen instead of the
      * bottom. Mirroring the image also mirrors the 2D winding the rasterizer
-     * measures for every triangle, which is why createPipeline() sets
+     * measures for every triangle, which is why build() sets
      * VK_FRONT_FACE_COUNTER_CLOCKWISE to compensate -- see the comment there.
      */
     viewport.y = static_cast<f32>(extent.height);
@@ -589,20 +533,6 @@ void VkGraphicsPipelineManager::cmdSetViewportAndScissor(VkCommandBuffer command
     scissor.offset = {0, 0};
     scissor.extent = extent;
     vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
-}
-
-void VkGraphicsPipelineManager::cmdIndexedDraw(VkCommandBuffer commandBuffer, VkExtent2D extent, u32 indexCount,
-                                               u32 instanceCount, u32 firstIndex, i32 vertexOffset, u32 firstInstance)
-{
-    cmdSetViewportAndScissor(commandBuffer, extent);
-    vkCmdDrawIndexed(commandBuffer, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
-}
-
-void VkGraphicsPipelineManager::cmdDraw(VkCommandBuffer commandBuffer, VkExtent2D extent, u32 vertexCount,
-                                        u32 instanceCount, u32 firstVertex, u32 firstInstance)
-{
-    cmdSetViewportAndScissor(commandBuffer, extent);
-    vkCmdDraw(commandBuffer, vertexCount, instanceCount, firstVertex, firstInstance);
 }
 
 } // namespace vk

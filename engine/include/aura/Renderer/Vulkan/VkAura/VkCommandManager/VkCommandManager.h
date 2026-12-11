@@ -24,17 +24,16 @@ namespace vk
  * Two distinct families of pool, because they have incompatible lifetimes:
  *
  *  - **Upload pools** (getThreadCommandPool()): one per thread, never reset by
- *    this class. Serve the one-off transfer buffers that vertex/index/texture
- *    creation allocates and frees itself.
+ *    this class. VkUploadQueue's transfer buffers come from it.
  *
  *  - **Render pools** (getRenderCommandPool()): one per thread *per frame in
  *    flight*, reset as a group by resetRenderPools() at the top of each frame.
  *    The per-frame split is what makes the reset safe: vkResetCommandPool
  *    recycles every buffer in the pool, so a single pool shared across frames
  *    would recycle the other frame-in-flight's buffer while the GPU could
- *    still be executing it -- the renderer only ever waits on the fence for
- *    the frame it is about to record. Keying by frame means a reset only
- *    touches buffers whose fence has just been waited on.
+ *    still be executing it -- the renderer only ever waits for the frame whose
+ *    slot it is about to record. Keying by frame means a reset only touches
+ *    buffers the GPU is known to be done with.
  *
  * Recording several command buffers concurrently is the reason for the
  * per-thread split: a VkCommandPool must be externally synchronized, so
@@ -67,8 +66,7 @@ class VkCommandManager
      * @brief Retrieves the upload command pool associated with the current thread.
      *
      * Ensures that each thread has its own command pool for safe multi-threaded command buffer allocation.
-     * Never reset by this class -- callers allocating from it are expected to
-     * free their own buffers (see VkBufferManager / VkTextureManager).
+     * Never reset by this class: VkUploadQueue begins, and so resets, its buffers one by one.
      *
      * @return VkCommandPool The thread-local upload command pool.
      */
@@ -98,16 +96,13 @@ class VkCommandManager
     VkCommandBuffer acquireSecondaryCommandBuffer(u32 frameIndex);
 
     /**
-     * @brief Begins @p commandBuffer as a secondary buffer that will execute
-     *        inside @p renderPass / @p framebuffer.
+     * @brief Begins @p commandBuffer as a secondary buffer to execute inside a pass of @p formats.
      *
-     * Sets RENDER_PASS_CONTINUE, which is what makes the buffer legal inside a
-     * render pass begun with VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS.
+     * RENDER_PASS_CONTINUE with VkCommandBufferInheritanceRenderingInfo is the dynamic-rendering form of inheriting
+     * a render pass: the buffer may be recorded on any thread before the pass it continues has begun.
+     * https://registry.khronos.org/vulkan/specs/latest/man/html/VkCommandBufferInheritanceRenderingInfo.html
      */
-    static void beginSecondaryCommandBuffer(VkCommandBuffer commandBuffer, VkRenderPass renderPass,
-                                            VkFramebuffer framebuffer);
-
-    static void resetCommandBuffer(VkCommandBuffer commandBuffer);
+    static void beginSecondaryCommandBuffer(VkCommandBuffer commandBuffer, const PassFormats &formats);
 
     /**
      * @brief Resets every thread's render pool for @p frameIndex.
@@ -118,7 +113,7 @@ class VkCommandManager
      * external synchronization only against concurrent *use* of the pool, and
      * no worker is recording between frames.
      *
-     * @param frameIndex Frame in flight whose fence the caller has just waited on.
+     * @param frameIndex Frame in flight the caller has just waited for.
      */
     void resetRenderPools(u32 frameIndex);
 
@@ -141,8 +136,6 @@ class VkCommandManager
      * @param commandBuffer The command buffer to end.
      */
     static void endCommandBuffer(VkCommandBuffer commandBuffer);
-
-    void freeCmdBuffer(VkCommandBuffer *commandBuffer);
 
   private:
     /**

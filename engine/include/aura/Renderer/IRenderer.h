@@ -293,7 +293,7 @@ class IRenderer
      * @brief Replaces @p mesh's vertices, as many as it was created with; its indices stay. For skinned or
      *        otherwise deforming geometry, every frame if need be.
      *
-     * A copy recorded into the frame on Vulkan and Metal, so call it between beginFrame() and the pass that
+     * A copy recorded into the frame on the GPU backends, so call it between beginFrame() and the pass that
      * draws the mesh, with no pass open. The bounds culling uses follow.
      *
      * @return false for an unknown mesh, a different vertex count, or outside that window.
@@ -390,9 +390,6 @@ class IRenderer
     [[nodiscard]] virtual PipelineLimits pipelineLimits() const noexcept;
     /// Draws with @p draw's pipeline into the open pass. The built-in shaders' bindings are left as they were.
     virtual void drawPipeline(const PipelineDraw &draw);
-    /// Multiply a projection by this when you draw a pipeline into @p target (invalid: the window): identity, except
-    /// where a backend stores its targets upside down (OpenGL), so a target reads the same everywhere.
-    [[nodiscard]] virtual glm::mat4 clipCorrection(RenderTargetHandle target = {}) const noexcept;
     /// @}
 
     /// @name Buffers, compute and indirect drawing (buffers: RendererCaps::CustomPipelines; compute: Compute)
@@ -450,8 +447,7 @@ class IRenderer
      * still waiting for the last frame to be shown (wma::IWindowManager::readyToPresent()),
      * its surface is not available (an Android or iOS app in the background),
      * or the backend could not
-     * acquire a target (Vulkan: an out-of-date swapchain or a lost surface;
-     * Metal: no drawable). The same on every backend.
+     * acquire a target (an out-of-date swapchain or a lost surface). The same on every backend.
      *
      * In a frame that did not begin, draws go nowhere, endFrame() presents
      * nothing and needsFrame() holds, so a loop that draws only on change
@@ -616,7 +612,7 @@ class IRenderer
 
     /**
      * @brief Rebuilds the built-in 3D pipelines (lit, instanced) from the shaders under @p directory,
-     * laid out as an app's staged resources/shaders: vulkan/ *.spv, opengl/ and common/ GLSL, metal/ MSL.
+     * laid out as an app's staged resources/shaders: vulkan/ *.spv, webgpu/ *.wgsl.
      *
      * Between frames only. What fails to compile or link leaves the running shader in place and is logged; run()
      * calls this by itself when renderer.shader_hot_reload is on and a file under paths.shaders changes.
@@ -650,8 +646,8 @@ class IRenderer
      *
      * Consumed by aura3d::DebugMode to fill the report's `gpu` section. The
      * default returns nullptr, which is the honest answer for a backend with no
-     * device to measure (the software rasteriser) or no query mechanism wired
-     * up yet (OpenGL); only VulkanRenderer overrides it, and only in a build
+     * device to measure (the software rasteriser) or none that says what it
+     * allocated (WebGPU); only VulkanRenderer overrides it, and only in a build
      * with AURA_ENABLE_DEBUG_MODE.
      *
      * Declared unconditionally so that application and report code needs no
@@ -667,7 +663,7 @@ class IRenderer
     /**
      * @brief GPU time of the last frame the GPU finished; see GpuTimingStats.
      *
-     * Vulkan, OpenGL and Metal measure it in AURA_PROFILE_FRAME builds, once
+     * Vulkan and WebGPU measure it in AURA_PROFILE_FRAME builds, once
      * setGpuTimingEnabled(true) or `renderer.gpu_timing` turns it on. Every other
      * build, and the software rasteriser, always report it unavailable, so
      * callers need no #ifdef.

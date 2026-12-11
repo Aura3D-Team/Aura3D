@@ -3,15 +3,13 @@
 
 #pragma once
 
-#include "aura/Renderer/Vulkan/VkAura/VkLoader/VkLoader.h"
-#include <array>
 #include <cstddef>
 #include <span>
-#include <string>
+#include <utility>
 #include <vector>
 
 #include "aura/Renderer/Texture.h"
-#include "aura/Renderer/Vulkan/VkAura/VkMemory/VulkanMemoryManager/VulkanMemoryManager.h"
+#include "aura/Renderer/Vulkan/VkAura/VkUploadQueue/VkUploadQueue.h"
 #include "aura/aura.h"
 
 namespace aura3d
@@ -20,11 +18,12 @@ namespace vk
 {
 
 /**
- * @file VkTextureManager
- * @brief Manages Vulkan texture resources with proper memory allocation
+ * @class VkTextureManager
+ * @brief Every sampled image: textures, atlases and the colour or depth of render targets.
  *
- * This class handles creation, storage, and cleanup of Vulkan textures
- * using a custom allocator for efficient memory management.
+ * Between passes each one rests in SHADER_READ_ONLY_OPTIMAL, so any draw may sample any of them. Copies into them are
+ * batched by VkUploadQueue. Texture guidance:
+ * https://docs.vulkan.org/tutorial/latest/06_Texture_mapping/00_Images.html
  */
 class VkTextureManager
 {
@@ -42,10 +41,9 @@ class VkTextureManager
 
     struct TextureData
     {
-        VkImage image = VK_NULL_HANDLE;
-        VmaAllocation allocation = VK_NULL_HANDLE;
+        AllocatedImage image{};
         VkImageView view = VK_NULL_HANDLE;
-        VkSampler sampler = VK_NULL_HANDLE;
+        VkSampler sampler = VK_NULL_HANDLE; //!< Shared: see samplerFor().
         u32 width = 0;
         u32 height = 0;
         VkFormat format = VK_FORMAT_UNDEFINED;
@@ -55,10 +53,13 @@ class VkTextureManager
     };
 
     //! @p maxAnisotropy: what samplers are clamped to, 1 where the device has no anisotropic filtering.
-    VkTextureManager(VulkanMemoryManager *memoryManager, VkDevice *device, VkCommandPool commandPool,
-                     VkQueue graphicsQueue, f32 maxAnisotropy);
+    VkTextureManager(VulkanMemoryManager &memory, VkUploadQueue &uploads, VkTimelineQueue &queue, VkDevice device,
+                     f32 maxAnisotropy);
 
     ~VkTextureManager();
+
+    VkTextureManager(const VkTextureManager &) = delete;
+    VkTextureManager &operator=(const VkTextureManager &) = delete;
 
     /**
      * @brief Creates a 1x1 solid color texture
@@ -88,8 +89,7 @@ class VkTextureManager
      *        updateRegion().
      *
      * Records a clear to transparent black and a transition to
-     * SHADER_READ_ONLY_OPTIMAL. Call flushUploads() before submitting draws
-     * that sample it. Because the VkImage, view and sampler never
+     * SHADER_READ_ONLY_OPTIMAL. Because the VkImage, view and sampler never
      * change afterwards, the descriptor sets pointing at it stay valid for the
      * texture's whole life -- which is what makes an atlas that keeps growing
      * affordable on this backend.
@@ -109,15 +109,15 @@ class VkTextureManager
 
     /// A render target's colour image, left SHADER_READ_ONLY_OPTIMAL between passes, sampled clamped.
     /// A valid @p replace is destroyed and its id reused (a resized target keeps its handle); the GPU must be done
-    /// with it and its uploads flushed.
+    /// with it and its uploads submitted.
     TextureId createAttachment(u32 width, u32 height, TextureFormat format, TextureId replace = kInvalidTextureId);
 
-    /// A depth image to render into and then sample, as a shadow atlas is: nearest, clamped. Its layout is
-    /// the render pass's business; nothing is recorded here. A valid @p replace is destroyed and its id
-    /// reused, so a resized atlas keeps its handle and bindless slot; the GPU must be done with it.
+    /// A depth image to render into and then sample, as a shadow atlas is: nearest, clamped. A valid @p replace is
+    /// destroyed and its id reused, so a resized atlas keeps its handle and bindless slot; the GPU must be done with
+    /// it.
     TextureId createDepthAttachment(u32 width, u32 height, VkFormat format, TextureId replace = kInvalidTextureId);
 
-    /// Level 0 as RGBA8 rows, top first. Blocks on the copy; the caller makes sure earlier work is done.
+    /// Level 0 as RGBA8 rows, top first. Blocks until every frame submitted so far, and the copy, are done.
     bool readPixels(TextureId id, std::span<u8> rgba);
 
     /**
@@ -125,7 +125,7 @@ class VkTextureManager
      *
      * Stages through a host-visible buffer and copies only the named rectangle,
      * transitioning the image to TRANSFER_DST and back around the copy.
-     * Patches are batched until flushUploads() or staging capacity is exhausted.
+     * Every patch of a frame goes out with that frame's submission.
      *
      * @param id Identifier of the texture to update.
      * @param x Left edge of the destination rectangle, in pixels.
@@ -156,147 +156,39 @@ class VkTextureManager
         return static_cast<u32>(_textures.size());
     }
 
-    /**
-     * @brief Cleans up all texture resources
-     *
-     * Destroys all textures and frees their associated memory.
-     */
-    void cleanup();
-
-    /**
-     * @brief Submits the batch of uploads recorded since the last flush,
-     *        without waiting for it.
-     *
-     * The renderer calls this at the top of endFrame(), ahead of the frame's
-     * own submit on the same queue, so submission order plus the recorded
-     * barriers make every patch visible to that frame's sampling. A no-op
-     * when nothing was recorded.
-     */
-    void flushUploads();
-
   private:
     TextureId createTexture(u32 width, u32 height, VkFormat format, const void *pixels = nullptr, u32 mipLevels = 1,
                             const SamplerDesc &sampler = {}, VkImageUsageFlags extraUsage = 0,
                             TextureId replace = kInvalidTextureId);
-    //! Blits level 0 down the chain, leaving every level SHADER_READ_ONLY_OPTIMAL.
-    void recordMipChain(VkCommandBuffer cmd, VkImage image, u32 width, u32 height, u32 mipLevels) const;
+    //! Puts @p texture in @p replace's slot, destroying what was there, or in a new one.
+    TextureId store(const TextureData &texture, TextureId replace);
+    /**
+     * @brief The sampler for @p desc, created the first time it is asked for.
+     *
+     * Shared rather than one per texture: a device may allow as few as 4000 samplers in all, fewer than the bindless
+     * table has slots. https://docs.vulkan.org/spec/latest/chapters/limits.html#limits-maxSamplerAllocationCount
+     */
+    [[nodiscard]] VkSampler samplerFor(const SamplerDesc &desc);
+    //! Blits level 0 down the chain, leaving every level sampled.
+    //! https://docs.vulkan.org/tutorial/latest/09_Generating_Mipmaps.html
+    static void recordMipChain(VkCommandBuffer cmd, VkImage image, u32 width, u32 height, u32 mipLevels);
+    static void recordRegionCopy(VkCommandBuffer cmd, const VkUploadQueue::Staged &source, VkImage image, u32 x, u32 y,
+                                 u32 width, u32 height);
     [[nodiscard]] bool canGenerateMips(VkFormat format) const;
     void updateRegion(TextureId id, u32 x, u32 y, u32 width, u32 height, const u8 *pixels, VkFormat format);
 
-    /**
-     * @brief One in-flight upload batch: its staging memory, command buffer
-     *        and the fence that says the GPU is done reading both.
-     *
-     * Three of these rotate so that recording the next batch never waits on
-     * the previous one; a slot is only reused after its fence has signalled.
-     */
-    struct UploadSlot
-    {
-        //! Host-visible, persistently mapped; patches are packed into it in order.
-        AllocatedBuffer staging{};
-        //! Bytes @c staging can hold. Zero until the first upload sizes it.
-        VkDeviceSize capacity = 0;
-        //! Bytes handed out from @c staging for the batch being recorded.
-        VkDeviceSize used = 0;
-        //! Primary buffer the batch records into; allocated once, reset per batch.
-        VkCommandBuffer command = VK_NULL_HANDLE;
-        //! Signalled when the submitted batch has retired; created on first submit.
-        VkFence fence = VK_NULL_HANDLE;
-        enum class State : u8
-        {
-            Idle,
-            Recording, //!< @c command is begun and accepting more patches.
-            Submitted, //!< Not yet waited for: @c staging must not be overwritten.
-        };
-        State state = State::Idle;
-        //! @c staging was mapped by an explicit map() this class must unmap,
-        //! rather than by VMA's persistent mapping.
-        bool manuallyMapped = false;
-    };
+    //! Destroys the image, view and allocation of @p texture; its sampler is shared.
+    void destroyTextureData(TextureData &texture) noexcept;
 
-    //! The slot the next patch goes into.
-    UploadSlot &upload() noexcept
-    {
-        return _uploads[_uploadIndex];
-    }
-
-    //! Blocks until @p slot's submitted batch has retired, freeing its staging range.
-    //! A no-op when nothing is pending.
-    void retireUpload(UploadSlot &slot);
-
-    /**
-     * @brief Returns the current slot's command buffer, beginning a new batch
-     *        if none is open.
-     *
-     * Every transition/copy pair of a create* or updateRegion() call lands in
-     * this one buffer, so a frame that touches many atlas pages costs a single
-     * submit instead of one per page.
-     */
-    VkCommandBuffer beginUploadCommands();
-
-    /**
-     * @brief Reserves @p bytes of staging memory and returns a write pointer.
-     *
-     * Packs into the current slot when it fits; otherwise submits the open
-     * batch and moves to the next slot, waiting on that slot's fence first.
-     * Sets the offset recordCopyBufferToImageRegion() copies from.
-     *
-     * @return Mapped pointer, or nullptr when @p bytes is zero or the slot
-     *         could not be allocated or mapped.
-     */
-    [[nodiscard]] void *acquireStagingBuffer(VkDeviceSize bytes);
-
-    //! Unmaps (when this class did the mapping) and destroys the current
-    //! slot's staging buffer. Safe on an empty slot.
-    void releaseStagingBuffer();
-
-    //! 2D colour view over @p image's @p mipLevels levels.
-    VkImageView createImageView(VkImage image, VkFormat format, u32 mipLevels);
-
-    //! @p sampler over @p mipLevels levels; anisotropy is clamped to the device's limit.
-    VkSampler createSampler(const SamplerDesc &sampler, u32 mipLevels);
-
-    //! Destroys the image, view, sampler and allocation of @p texture.
-    void destroyTextureData(TextureData &texture);
-
-    /**
-     * @brief Records an image layout transition into @p cmd.
-     *
-     * Records only -- submission is the caller's business, which is what lets
-     * an upload put its two transitions and the copy between them into a single
-     * command buffer.
-     */
-    void recordLayoutTransition(VkCommandBuffer cmd, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
-                                u32 baseMip = 0, u32 levelCount = 1) const;
-
-    /**
-     * @brief Records a buffer -> image sub-rectangle copy into @p cmd, reading
-     *        from the staging offset acquireStagingBuffer() last handed out.
-     *
-     * A whole-image upload is this with a zero origin and the image's extent.
-     */
-    void recordCopyBufferToImageRegion(VkCommandBuffer cmd, VkBuffer buffer, VkImage image, u32 x, u32 y, u32 width,
-                                       u32 height) const;
-
-    VulkanMemoryManager *_memoryManager;
-    VkDevice *_device;
-    //! Upload pool from VkCommandManager; created with the reset bit so batch
-    //! buffers can be recycled without freeing them.
-    VkCommandPool _commandPool;
-    VkQueue _graphicsQueue;
+    VulkanMemoryManager &_memory;
+    VkUploadQueue &_uploads;
+    VkTimelineQueue &_queue;
+    VkDevice _device;
     f32 _maxAnisotropy;
-    //! Dense, id-indexed (id - 1). Textures are never individually removed,
-    //! only dropped wholesale by cleanup(), so ids stay stable for the
-    //! manager's lifetime and no free-list or generation counter is needed.
+    //! Dense, id-indexed (id - 1). Textures are never individually removed, so ids stay stable for the manager's
+    //! lifetime and no free-list or generation counter is needed.
     std::vector<TextureData> _textures;
-    //! Rotating batches. A slot collects any number of patches; reuse waits on
-    //! its fence, never on a frame count, so it is correct outside a frame too.
-    std::array<UploadSlot, 3> _uploads{};
-    //! Index into @c _uploads of the slot currently recording or next to record.
-    usize _uploadIndex = 0;
-    //! Byte offset of the most recent acquireStagingBuffer() range, consumed
-    //! by the copy recorded right after it.
-    VkDeviceSize _stagingOffset = 0;
+    std::vector<std::pair<SamplerDesc, VkSampler>> _samplers;
 };
 
 } // namespace vk

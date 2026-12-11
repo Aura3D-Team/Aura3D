@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stages the Aura3D install tree for a release and folds libwma and libink into its archive, so a consumer needs
-# only Vulkan headers (docs/11-using-releases.md). Runs in the ci/dist image after build.sh.
+# only Vulkan headers (docs/11-using-releases.md); wgpu-native is installed beside it. Runs in the ci/dist image after build.sh.
 #
 #   package.sh <stage-dir> [ink-dir] [wma-dir]
 set -euo pipefail

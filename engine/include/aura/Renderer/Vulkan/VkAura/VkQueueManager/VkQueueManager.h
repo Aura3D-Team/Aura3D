@@ -169,9 +169,6 @@ class VkQueueManager
      */
     std::vector<VkDeviceQueueCreateInfo> getDeviceQueueCreateInfos() const;
 
-    static void submitCmdIntoQueue(VkQueue queue, VkCommandBuffer *commandBuffer, VkSemaphore *imageAvailableSemaphore,
-                                   VkSemaphore *renderFinishedSemaphore, VkFence fence);
-
   private:
     // The key is a pair consisting of (queueFamilyIndex, VkQueueFlags).
     // This allows multiple queue families (with different indices) that satisfy the same flag requirement.

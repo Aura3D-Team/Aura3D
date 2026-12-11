@@ -19,24 +19,18 @@ constexpr u32 kComputeConstantsBytes = 128;
 constexpr u32 kComputeSetsPerFrame = 256;
 constexpr u32 kComputeBuffersPerFrame = 2048;
 
-//! Everything a buffer can be read as after a kernel or a copy wrote it.
-// NOLINTBEGIN(bugprone-signed-bitwise): Vulkan flag bits are C enums.
-constexpr VkPipelineStageFlags kBufferReaders =
-    VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT |
-    VK_PIPELINE_STAGE_HOST_BIT;
-constexpr VkAccessFlags kBufferReads = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
-                                       VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT |
-                                       VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_HOST_READ_BIT;
-// NOLINTEND(bugprone-signed-bitwise)
-
-void barrier(VkCommandBuffer cmd, VkPipelineStageFlags from, VkAccessFlags written, VkPipelineStageFlags to,
-             VkAccessFlags accessed)
-{
-    const VkMemoryBarrier memory{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = written, .dstAccessMask = accessed};
-    vkCmdPipelineBarrier(cmd, from, to, 0, 1, &memory, 0, nullptr, 0, nullptr);
-}
+//! Everything a createBuffer() buffer is used for, and the accesses that can need to see an earlier write.
+constexpr SyncScope kBufferUses{
+    VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_HOST_BIT,
+    VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT |
+        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT |
+        VK_ACCESS_2_HOST_READ_BIT};
+constexpr SyncScope kBufferCopy{VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
+constexpr SyncScope kKernel{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                            VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
+constexpr VkAccessFlags2 kKernelWrites = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
 
 } // namespace
 
@@ -80,7 +74,7 @@ bool VulkanRenderer::updateBuffer(BufferHandle handle, usize offset, std::span<c
     if (_recordState == RecordState::Idle)
     {
         //! Outside a frame: earlier frames may still read it, so they finish first.
-        vkDeviceWaitIdle(*_vkDeviceManager->getDevice());
+        _queue->waitSubmitted();
         std::memcpy(static_cast<std::byte *>(buffer->buffer.mappedData) + offset, bytes.data(), bytes.size());
         VK_RESULT_CHECK(
             vmaFlushAllocation(_memoryManager->getAllocator(), buffer->buffer.allocation, offset, bytes.size()));
@@ -92,12 +86,10 @@ bool VulkanRenderer::updateBuffer(BufferHandle handle, usize offset, std::span<c
     if (!staged)
         return false;
     VkCommandBuffer cmd = _cmdBuffers[_currentFrame];
-    barrier(cmd, kBufferReaders | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    recordMemoryBarrier(cmd, {kBufferUses.stages, kKernelWrites}, kBufferCopy);
     const VkBufferCopy region{*staged, offset, bytes.size()};
     vkCmdCopyBuffer(cmd, _batchVertexBuffers[_currentFrame].buffer, buffer->buffer.buffer, 1, &region);
-    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, kBufferReaders,
-            kBufferReads | VK_ACCESS_SHADER_WRITE_BIT);
+    recordMemoryBarrier(cmd, kBufferCopy, kBufferUses);
     return true;
 }
 
@@ -106,7 +98,7 @@ bool VulkanRenderer::readBuffer(BufferHandle handle, usize offset, std::span<std
     const ComputeBuffer *buffer = _computeBufferOf(handle);
     if (!buffer || offset > buffer->size || out.size() > buffer->size - offset)
         return false;
-    vkDeviceWaitIdle(*_vkDeviceManager->getDevice());
+    _queue->waitSubmitted();
     VK_RESULT_CHECK(
         vmaInvalidateAllocation(_memoryManager->getAllocator(), buffer->buffer.allocation, offset, out.size()));
     std::memcpy(out.data(), static_cast<const std::byte *>(buffer->buffer.mappedData) + offset, out.size());
@@ -225,17 +217,14 @@ void VulkanRenderer::dispatch(ComputeHandle handle, std::span<const BufferHandle
 
     VkCommandBuffer cmd = _cmdBuffers[_currentFrame];
     //! After earlier writers (copies, kernels) and readers (draws of the previous use) of the same buffers.
-    barrier(cmd, kBufferReaders | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    recordMemoryBarrier(cmd, {kBufferUses.stages, kKernelWrites | VK_ACCESS_2_TRANSFER_WRITE_BIT}, kKernel);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.layout, 0, 1, &set, 0, nullptr);
     std::array<std::byte, kComputeConstantsBytes> block{};
     std::memcpy(block.data(), constants.data(), constants.size());
     vkCmdPushConstants(cmd, kernel.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, kComputeConstantsBytes, block.data());
     vkCmdDispatch(cmd, groups.x, groups.y, groups.z);
-    barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, kBufferReaders,
-            kBufferReads | VK_ACCESS_SHADER_WRITE_BIT);
+    recordMemoryBarrier(cmd, {kKernel.stages, kKernelWrites}, kBufferUses);
 }
 
 void VulkanRenderer::drawMeshInstancedIndirect(MeshHandle mesh, MaterialHandle material, BufferHandle instances,
@@ -247,16 +236,16 @@ void VulkanRenderer::drawMeshInstancedIndirect(MeshHandle mesh, MaterialHandle m
     const ComputeBuffer *instanceBuffer = _computeBufferOf(instances);
     const ComputeBuffer *argumentBuffer = _computeBufferOf(arguments);
     const MeshRecord *record = getMesh(mesh);
-    const VertexBufferInfo *vb = record ? _vertexBufferOf(record->vertexBuffer) : nullptr;
-    const IndexBufferInfo *ib = record ? _indexBufferOf(record->indexBuffer) : nullptr;
+    const VertexBufferInfo *vb = record ? _geometry->find(record->vertexBuffer) : nullptr;
+    const IndexBufferInfo *ib = record ? _geometry->find(record->indexBuffer) : nullptr;
     if (!instanceBuffer || !argumentBuffer || !vb || !ib || argumentOffset % 4 != 0 ||
         argumentOffset + sizeof(DrawIndexedIndirect) > argumentBuffer->size)
         return;
     bindMaterial(material);
 
     ResolvedDraw draw;
-    draw.vertexBuffer = vb->buffer;
-    draw.indexBuffer = ib->buffer;
+    draw.vertexBuffer = vb->memory.buffer;
+    draw.indexBuffer = ib->memory.buffer;
     draw.indexType = ib->indexType;
     draw.indexCount = record->indexCount;
     draw.textureIndex = _textureArrayIndexOf(_currentTexture);

@@ -3,27 +3,27 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "TestUtils.h"
-
-#ifdef AURA_HAS_OPENGL
-#include "aura/Renderer/OpenGL/GlAura/GlShaderManager/GlShaderManager.h"
-#endif
 
 #ifdef AURA_HAS_VULKAN
 #include "aura/Renderer/Vulkan/VkAura/EmbeddedSpirv.h"
 #include "aura/Renderer/Vulkan/VkAura/VkShader/ShaderSpirvExtractor.h"
 #endif
 
+#ifdef AURA_HAS_WEBGPU
+#include "aura/Renderer/WebGPU/WgpuAura/EmbeddedWgsl.h"
+#endif
+
 using namespace aura3d;
 
 // Covers only the parts of each backend's shader-loading path that don't
-// need a live GL context / VkDevice, so this suite runs on any CI runner
-// with no GPU: GL's source-file reading, and Vulkan's SPIR-V byte-file
-// reading plus the embedded SPIR-V modules generated into EmbeddedSpirv.h.
-// Actual shader-module compilation (glCompileShader / vkCreateShaderModule)
-// needs a real context/device and is exercised manually via the Sandbox app.
+// need a live device, so this suite runs on any CI runner with no GPU:
+// Vulkan's SPIR-V byte-file reading plus the embedded SPIR-V modules, and the
+// embedded WGSL. Actual shader-module compilation needs a real device and is
+// exercised by benchmark_runtime.
 
 namespace
 {
@@ -44,26 +44,6 @@ void writeFile(const std::filesystem::path &path, const std::vector<char> &bytes
     std::ofstream file(path, std::ios::binary);
     file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
-
-#ifdef AURA_HAS_OPENGL
-void test_gl_shader_source_reading()
-{
-    const std::string glsl =
-        "#version 330 core\nlayout(location = 0) in vec3 aPos;\nvoid main() { gl_Position = vec4(aPos, 1.0); }\n";
-
-    const auto path = scratchPath("valid.vert");
-    writeFile(path, glsl);
-
-    const std::string readBack = gl::GlShaderManager::readShaderSource_GL(path.string());
-    AURA_CHECK(readBack == glsl, "GlShaderManager::readShaderSource_GL: round-trips file content exactly");
-
-    std::filesystem::remove(path);
-
-    AURA_CHECK_THROWS(gl::GlShaderManager::readShaderSource_GL(scratchPath("missing.vert").string()),
-                      std::runtime_error,
-                      "GlShaderManager::readShaderSource_GL: throws runtime_error for a missing file");
-}
-#endif // AURA_HAS_OPENGL
 
 #ifdef AURA_HAS_VULKAN
 void test_vk_spirv_extractor()
@@ -130,14 +110,32 @@ void test_embedded_spirv_well_formed()
 }
 #endif // AURA_HAS_VULKAN
 
+#ifdef AURA_HAS_WEBGPU
+void test_embedded_wgsl_has_entry_points()
+{
+    // Guards the generator: a source cut short or left out would only fail once a device compiles it.
+    const auto has = [](std::string_view source, std::string_view what)
+    {
+        return source.find(what) != std::string_view::npos && source.ends_with("}\n");
+    };
+    AURA_CHECK(has(webgpu::wgpu_shader3d_wgsl, "fn vs_main") && has(webgpu::wgpu_shader3d_wgsl, "fn fs_main"),
+               "EmbeddedWgsl.h: wgpu_shader3d has both stages");
+    AURA_CHECK(has(webgpu::wgpu_batch_wgsl, "fn vs_main") && has(webgpu::wgpu_batch_wgsl, "fn fs_main"),
+               "EmbeddedWgsl.h: wgpu_batch has both stages");
+    AURA_CHECK(has(webgpu::wgpu_mipmap_wgsl, "fn vs_main") && has(webgpu::wgpu_mipmap_wgsl, "fn fs_main"),
+               "EmbeddedWgsl.h: wgpu_mipmap has both stages");
+    AURA_CHECK(!has(webgpu::wgpu_pbr_wgsl, "@fragment"), "EmbeddedWgsl.h: wgpu_pbr is a library, with no stage");
+}
+#endif // AURA_HAS_WEBGPU
+
 } // namespace
 
 int main()
 {
-#ifdef AURA_HAS_OPENGL
-    test_gl_shader_source_reading();
+#ifdef AURA_HAS_WEBGPU
+    test_embedded_wgsl_has_entry_points();
 #else
-    std::cout << "[SKIP] OpenGL backend not enabled; skipping GlShaderManager tests\n";
+    std::cout << "[SKIP] WebGPU backend not enabled; skipping the embedded WGSL\n";
 #endif
 
 #ifdef AURA_HAS_VULKAN

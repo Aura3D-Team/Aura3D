@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# build_wasm.sh — Build Aura3D for WebAssembly (Emscripten → WebGL2)
+# build_wasm.sh — Build Aura3D for WebAssembly (Emscripten → WebGPU)
+#
+# The page needs a browser with WebGPU: https://caniuse.com/webgpu
 #
 # Prerequisites
 #   • EMSDK env var set (source $EMSDK/emsdk_env.sh)

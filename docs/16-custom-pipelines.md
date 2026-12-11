@@ -8,7 +8,7 @@ struct Constants { glm::mat4 viewProj; glm::vec4 tint; };                 // vec
 
 const PipelineHandle lit = r.createPipeline({
     .vertexSpirv = vertSpirv, .fragmentSpirv = fragSpirv,                 // Vulkan: glslc output
-    .vertexGlsl = vertGlsl,   .fragmentGlsl = fragGlsl,                   // OpenGL: "#version 330 core"
+    .vertexWgsl = litWgsl,    .fragmentWgsl = litWgsl,                    // WebGPU: one source may hold both stages
     .textures = 1, .buffers = 1, .constantBytes = sizeof(Constants)});
 
 // per frame
@@ -22,60 +22,49 @@ r.endRenderPass();
 
 ## What a shader reads
 
-| | Vulkan (SPIR-V) | OpenGL (GLSL 330 core, 300 es on GLES) | Metal (MSL) |
-|---|---|---|---|
-| constants | `layout(push_constant) uniform Constants { ... };` | `layout(std140) uniform Constants { ... };` | `constant Constants &c [[buffer(0)]]` |
-| texture N | `layout(set = 0, binding = N) uniform sampler2D texN;` | `uniform sampler2D texN;` | `texture2d<float> texN [[texture(N)]]`, `sampler s [[sampler(N)]]` |
-| uniform buffer N | `layout(std140, set = 1, binding = N) uniform BufferN { ... };` | `layout(std140) uniform BufferN { ... };` | `constant BufferN &b [[buffer(1 + N)]]` |
-| vertex input, `VertexInput::Mesh` | location 0 position, 1 uv, 2 colour (vec4), 3 normal | the same | `[[stage_in]]` with `[[attribute(0..3)]]` |
-| vertex input, `VertexInput::None` | `gl_VertexIndex` | `gl_VertexID` | `[[vertex_id]]` |
+| | Vulkan (GLSL to SPIR-V) | WebGPU ([WGSL](https://www.w3.org/TR/WGSL/)) |
+|---|---|---|
+| constants | `layout(push_constant) uniform Constants { ... };` | `@group(2) @binding(0) var<uniform> constants : Constants;` |
+| texture N | `layout(set = 0, binding = N) uniform sampler2D texN;` | `@group(0) @binding(2N) var texN : texture_2d<f32>;`<br>`@group(0) @binding(2N + 1) var samN : sampler;` |
+| depth map N | the same; depth is in `.r` | `texture_depth_2d` in place of `texture_2d<f32>`, and bit N of `depthTextures` set |
+| uniform buffer N | `layout(std140, set = 1, binding = N) uniform BufferN { ... };` | `@group(1) @binding(N) var<uniform> bufferN : BufferN;` |
+| vertex input, `VertexInput::Mesh` | location 0 position, 1 uv, 2 colour (vec4), 3 normal | the same `@location`s |
+| vertex input, `VertexInput::None` | `gl_VertexIndex` | `@builtin(vertex_index)` |
+| entry points | `main` | `vs_main` and `fs_main`, unless `wgslVertexEntry` and `wgslFragmentEntry` say otherwise |
 
 Constants and buffer blocks use only `vec4` and `mat4` members, so both layouts agree. Declare as many textures and
 buffers as the shader reads: the only ceiling is the device's, which `r.pipelineLimits()` reports and `createPipeline()`
 enforces (a `Constants` block of at most `constantBytes`, past which the data belongs in a buffer; a buffer shows its
 first `bufferBytes`). An unset texture slot samples white.
 
-Metal takes one MSL source per stage (`vertexMsl`, `fragmentMsl`, entry point `main0` unless `mslVertexEntry` and
-`mslFragmentEntry` say otherwise), and both stages see the same slots. Those slots do not depend on how many buffers a
-pipeline has, so one source serves every pipeline. `spirv-cross --msl` numbers a stage's buffers by what the stage
-uses, so give it these numbers (its resource-binding API) or edit the output; `tests/shaders/*.metal` are written by
-hand to them.
+A pipeline needs the source of every backend it is to run on: without `vertexWgsl`, `createPipeline()` logs an error on
+WebGPU and returns an invalid handle.
 
-## One source for both
+## Compiling them
 
-glslc defines `VULKAN`, so one file serves both backends with this prelude; for OpenGL, swap the `#version` line:
-
-```glsl
-#version 450
-#ifdef VULKAN
-#define VARYING(n) layout(location = n)
-#define TEXTURE(n) layout(set = 0, binding = n)
-#define BUFFER(n) layout(std140, set = 1, binding = n)
-#define CONSTANTS layout(push_constant)
-#else
-#define VARYING(n)
-#define TEXTURE(n)
-#define BUFFER(n) layout(std140)
-#define CONSTANTS layout(std140)
-#endif
-```
+WGSL is given as text and compiled at run time. Vulkan takes SPIR-V, which `glslc` makes from GLSL:
 
 ```sh
 glslc lit.frag -o lit.frag.spv        # glslangValidator -V lit.frag -o lit.frag.spv
 ```
 
-`tests/shaders/` holds complete pairs, built and checked by `benchmark_runtime <backend> pipeline`.
+To write each shader once, [Tint](https://dawn.googlesource.com/dawn/+/refs/heads/main/docs/tint/) and
+[naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga-cli) translate between WGSL and SPIR-V. A WGSL source with the
+bindings above is not yet one for Vulkan: there the constants are push constants and a texture shares its binding with
+its sampler.
+
+`tests/shaders/` holds every test shader in both languages (`pipeline.frag`, `pipeline.frag.wgsl`), built and checked by
+`benchmark_runtime <backend> pipeline`.
 
 ## Render targets and depth maps
 
 `createRenderTarget()` with `TextureFormat::Depth` makes a depth map with no colour; `renderTargetTexture()` is that
 depth, ready to sample. Clip space is y-up everywhere and a target's texture holds its top row first, so look a clip
-position up at `vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5)`. OpenGL stores a target upside down, so multiply the
-projection of any pass into a target by `r.clipCorrection(target)`; the window needs none.
+position up at `vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5)`.
 
 ```cpp
 const RenderTargetHandle map = r.createRenderTarget({.width = 2048, .height = 2048, .format = TextureFormat::Depth});
-const glm::mat4 lightClip = r.clipCorrection(map) * lightProj * lightView;
+const glm::mat4 lightClip = lightProj * lightView;
 r.beginRenderPass(map);                  // draw depth with a pipeline of your own
 // ...
 r.endRenderPass();
@@ -87,13 +76,16 @@ into a depth map too, writing depth alone.
 
 ## Support
 
-| | Vulkan | OpenGL | OpenGL ES, WebGL | Software | Metal |
-|---|---|---|---|---|---|
-| `createPipeline()`, `drawPipeline()` | yes | yes | yes, no `BufferN` | no | yes, never run |
-| `TextureFormat::Depth` targets | yes | yes | yes | no | not yet |
-| `createBuffer()` as a uniform buffer | yes | yes | no | no | yes, never run |
+| | Vulkan | WebGPU | Software |
+|---|---|---|---|
+| `createPipeline()`, `drawPipeline()` | yes | yes | no |
+| `TextureFormat::Depth` targets | yes | yes | no |
+| `createBuffer()` as a uniform buffer | yes | yes | no |
 
-Tested on Vulkan and OpenGL; the OpenGL ES, WebGL and Metal paths have not been run.
+Where WebGPU itself runs over OpenGL (a Linux machine without a Vulkan driver), a shader that reads a depth map with
+plain `textureSample()` does not compile:
+[naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga) writes every `texture_depth_2d` as a GLSL shadow sampler.
+
 Where `RendererCaps::CustomPipelines` is absent, `createPipeline()` logs why and returns an invalid handle. Shadows
 and post-processing are not part of the engine: [chapter 17](17-shadows-and-post-processing.md).
 

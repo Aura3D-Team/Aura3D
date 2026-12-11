@@ -19,7 +19,7 @@ namespace vk
 
 /*
  * The inverse-transpose used for normals lives in aura/Core/AuraMath.h, since
- * the Metal backend needs the identical matrix and could not reach a definition
+ * every backend needs the identical matrix and the others cannot reach a definition
  * sitting behind <vulkan/vulkan.h>. Pulled into this namespace so every existing
  * unqualified normalMatrixOf() call site here and in VulkanRenderer keeps
  * resolving.
@@ -113,7 +113,7 @@ struct RecordedState
 void bindDrawState(VkCommandBuffer cmd, RecordedState &state, const SceneBindings &bindings, const ResolvedDraw &draw);
 
 /// Records a secondary buffer from its caller's thread-local command pool.
-void recordChunk(VkCommandBuffer cmd, VkRenderPass renderPass, VkFramebuffer framebuffer, const SceneBindings &bindings,
+void recordChunk(VkCommandBuffer cmd, const PassFormats &formats, const SceneBindings &bindings,
                  std::span<const ResolvedDraw> draws);
 
 } // namespace vk

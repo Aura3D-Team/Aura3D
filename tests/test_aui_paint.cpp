@@ -554,7 +554,7 @@ void testRendererPrimitives()
 void testScreenSpaceSharesClipConvention()
 {
     //! Every backend presents y-up clip space (Vulkan through its flipped viewport), so pixels
-    //! map identically; only depth differs: [-1, 1] on OpenGL and CPU, [0, 1] on Vulkan and Metal.
+    //! map identically; only depth differs: [-1, 1] on CPU, [0, 1] on Vulkan and WebGPU.
     RecordingRenderer renderer;
     const glm::vec2 size{renderer.target};
     const auto same = [](const glm::vec4 &a, const glm::vec4 &b)
@@ -562,12 +562,11 @@ void testScreenSpaceSharesClipConvention()
         return glm::all(glm::lessThan(glm::abs(a - b), glm::vec4{1e-5f}));
     };
     bool matching = true;
-    for (const RendererChoice backend :
-         {RendererChoice::OPENGL, RendererChoice::SOFTWARE, RendererChoice::VULKAN, RendererChoice::METAL})
+    for (const RendererChoice backend : {RendererChoice::SOFTWARE, RendererChoice::VULKAN, RendererChoice::WEBGPU})
     {
         renderer.backend = backend;
         const glm::mat4 screen = renderer.batchTransform(gfx::BatchSpace::Screen);
-        const f32 nearPlane = backend == RendererChoice::VULKAN || backend == RendererChoice::METAL ? 0.0f : -1.0f;
+        const f32 nearPlane = backend == RendererChoice::SOFTWARE ? -1.0f : 0.0f;
         matching &= same(screen * glm::vec4{0, 0, 0, 1}, {-1, 1, nearPlane, 1}) &&
                     same(screen * glm::vec4{size, 1, 1}, {1, -1, 1, 1});
     }

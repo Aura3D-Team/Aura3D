@@ -1,20 +1,21 @@
 # 10. Platform Builds
 
-Aura3D targets four platforms from one CMake project: Linux (native), Windows
-(native), Android (NDK), and WebAssembly (Emscripten). Each has its own preset
+Aura3D targets Linux, Windows, macOS, iOS, Android (NDK), and WebAssembly
+(Emscripten) from one CMake project. Each has its own preset
 and its own backend restrictions, applied automatically by `cmake/Platform.cmake`
 — you don't set `AURA_ENABLE_*` by hand per platform.
 
 | Platform | Backends compiled in | Why |
 |---|---|---|
-| Linux | Vulkan, OpenGL, CPU | Everything — the default dev target. |
-| Windows | Vulkan, OpenGL, CPU | Everything, same as Linux — MSVC gets `/EHsc /utf-8 /Zc:__cplusplus` plus `NOMINMAX`/`WIN32_LEAN_AND_MEAN` in place of the GCC/Clang flags (`cmake/Platform.cmake`). |
-| Android | Vulkan only | `AURA_ENABLE_OPENGL`/`AURA_ENABLE_CPU` are force-disabled; Vulkan is the modern mobile GPU path. |
-| WASM | OpenGL only | Compiles to WebGL2; `AURA_ENABLE_VULKAN`/`AURA_ENABLE_CPU` are force-disabled (no browser Vulkan, and the CPU backend's `wma` framebuffer path isn't wired for Emscripten). |
+| Linux | Vulkan, WebGPU, CPU | Everything — the default dev target. |
+| Windows | Vulkan, WebGPU, CPU | Everything, same as Linux — MSVC gets `/EHsc /utf-8 /Zc:__cplusplus` plus `NOMINMAX`/`WIN32_LEAN_AND_MEAN` in place of the GCC/Clang flags (`cmake/Platform.cmake`). |
+| macOS | WebGPU, CPU | WebGPU drives Metal directly; Vulkan there would be [MoltenVK](https://github.com/KhronosGroup/MoltenVK), a second layer over the same Metal. |
+| iOS | WebGPU only | As macOS, without the CPU backend. |
+| Android | Vulkan, WebGPU | A phone whose driver is older than Vulkan 1.3 falls back to WebGPU. |
+| WASM | WebGPU only | The browser's own [WebGPU](https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API); `AURA_ENABLE_VULKAN`/`AURA_ENABLE_CPU` are force-disabled (no browser Vulkan, and the CPU backend's `wma` framebuffer path isn't wired for Emscripten). |
 
-This means `renderer.api` in `settings.json` only really has a choice on
-Linux — Android and WASM builds only ever have one backend available, and
-`RendererFactory` will resolve to it regardless of what the JSON says (see
+`renderer.api` in `settings.json` picks among the backends a build has;
+`RendererFactory` resolves anything else to the nearest one (see
 [03-engine-and-renderer.md](03-engine-and-renderer.md#backend-resolution--fallback)).
 
 Aura3D depends on `libink` and `libwma`, built for the **same platform**
@@ -22,6 +23,22 @@ first — each preset's `CMAKE_PREFIX_PATH` points at where those two are
 expected to already be installed. glm is the third dependency; it is
 header-only, so one copy serves every target, but `cmake/Dependencies.cmake`
 does look for it explicitly and a configure fails without it.
+
+## wgpu-native
+
+The WebGPU backend runs on [wgpu-native](https://github.com/gfx-rs/wgpu-native)
+everywhere but the web. `cmake/WgpuNative.cmake` downloads the static library
+its project releases for the target platform, pinned by version and SHA-256, on
+the first configure of a build directory. To build without a network, or with a
+wgpu-native of your own, unpack a
+[release](https://github.com/gfx-rs/wgpu-native/releases) and point at it:
+
+```bash
+cmake --preset linux-release -DFETCHCONTENT_SOURCE_DIR_WGPU_NATIVE=/path/to/wgpu   # holds include/ and lib/
+```
+
+To leave the backend out, and the download with it, pass
+`-DAURA_ENABLE_WEBGPU=OFF`.
 
 ## Linux
 
@@ -50,7 +67,7 @@ docker run --rm -v "$PWD/..":/workspace aura-dist bash Aura3D/ci/dist/build.sh
 ```
 
 Builds `libink`, `libwma` and Aura3D from sibling directories, runs the tests and the check.
-Without a Vulkan loader the engine falls back to OpenGL, then to the software renderer; without
+Without a Vulkan driver the engine falls back to WebGPU over OpenGL (Mesa; NVIDIA's OpenGL lacks what wgpu needs), then to the software renderer; without
 X11 or Wayland it uses SDL3; without ALSA it plays nothing instead of failing.
 
 ## Windows
@@ -95,7 +112,7 @@ rather read a script than prose.
 own default is `/MD`, and the mismatch surfaces as `LNK2038` at the first
 executable link, not at configure time.
 
-`AURA_ENABLE_VULKAN`/`AURA_ENABLE_OPENGL`/`AURA_ENABLE_CPU` all stay `ON` by
+`AURA_ENABLE_VULKAN`/`AURA_ENABLE_WEBGPU`/`AURA_ENABLE_CPU` all stay `ON` by
 default here — MSVC has no `-march=native` equivalent, so
 `AURA_NATIVE_OPTIMIZE` is silently a no-op rather than something you need to
 turn off yourself (`check_cxx_compiler_flag` fails cleanly under `cl.exe`).
@@ -264,6 +281,20 @@ top-level `index.html` copied alongside — open that (via the `--serve`
 server, or any static file server; `file://` won't work for WASM fetches)
 to run in a browser.
 
+### The page must request the GPU device
+
+A browser hands out its GPU device
+[asynchronously](https://developer.mozilla.org/en-US/docs/Web/API/GPUAdapter/requestDevice),
+and `Engine`'s constructor needs one at once. So the page asks first, sets
+`Module.preinitializedWebGPUDevice`, and only then loads the module.
+[`index.html`](../index.html) does this, and asks for the adapter's own limits
+and the optional `timestamp-query` and `indirect-first-instance` features, since
+a device has only what was requested. Copy its `requestDevice()` into a page of
+your own; without a device, `Engine` throws and says so.
+
+The browser needs [WebGPU](https://caniuse.com/webgpu), and offers it only to
+pages from `https://` or `localhost`.
+
 ### The server must send COOP/COEP headers
 
 `ink` propagates `-pthread`, so Emscripten emits a **shared**
@@ -305,28 +336,11 @@ Enabling it costs both build time and runtime size.
 ## CMake options that apply everywhere
 
 See the [top-level README](../README.md#cmake-options) for the full table
-(`AURA_ENABLE_VULKAN/OPENGL/CPU`, `AURA_BUILD_SANDBOX/ORGLOGO/TESTS`,
+(`AURA_ENABLE_VULKAN/WEBGPU/CPU`, `AURA_BUILD_SANDBOX/ORGLOGO/TESTS`,
 `AURA_ENABLE_LTO`, `AURA_NATIVE_OPTIMIZE`, `AURA_CPU_LEVEL`, `AURA_STATIC_RUNTIME`). `Platform.cmake` overrides the
 backend and optimization flags per platform as described above — anything
 you pass explicitly for a disabled backend on Android/WASM is silently
 forced back off, not an error.
-
-## Troubleshooting: OpenGL desktop fails to create a window surface
-
-If the OpenGL backend throws `unable to create an EGL window surface` (or
-similar) on Linux while Vulkan and the CPU backend both start fine, this is
-almost always the **environment**, not Aura3D: Vulkan and the CPU backend
-have their own, more forgiving paths to the display (a Vulkan surface
-extension, or SDL's plain software-surface API), while desktop OpenGL asks
-SDL for a full EGL/GLX context — something containerized or virtualized GPU
-setups (Docker with a passthrough/virtual GPU, some remote-desktop or CI
-environments) frequently can't hand out even when Vulkan works perfectly on
-the same machine. Confirm this is what's happening by running the same
-build's Vulkan or CPU backend (`renderer.api` in `settings.json`) on the
-same machine — if those render normally, the OpenGL failure is a host/EGL
-configuration gap, not a code path to debug in Aura3D. Test the OpenGL
-backend on a real desktop GPU (not inside a container) before relying on it
-for a release.
 
 ## Cross-repo build order
 

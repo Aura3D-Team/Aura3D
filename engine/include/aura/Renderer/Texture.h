@@ -39,6 +39,8 @@ struct SamplerDesc
     TextureWrap wrapU = TextureWrap::Repeat;
     TextureWrap wrapV = TextureWrap::Repeat;
     f32 maxAnisotropy = 1.0f; //!< 1 is off; clamped to what the device supports.
+
+    bool operator==(const SamplerDesc &) const = default;
 };
 
 struct TextureDesc

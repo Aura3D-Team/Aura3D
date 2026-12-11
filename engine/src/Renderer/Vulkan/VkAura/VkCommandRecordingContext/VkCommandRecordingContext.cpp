@@ -100,10 +100,10 @@ void bindDrawState(VkCommandBuffer cmd, RecordedState &state, const SceneBinding
     }
 }
 
-void recordChunk(VkCommandBuffer cmd, VkRenderPass renderPass, VkFramebuffer framebuffer, const SceneBindings &bindings,
+void recordChunk(VkCommandBuffer cmd, const PassFormats &formats, const SceneBindings &bindings,
                  std::span<const ResolvedDraw> draws)
 {
-    VkCommandManager::beginSecondaryCommandBuffer(cmd, renderPass, framebuffer);
+    VkCommandManager::beginSecondaryCommandBuffer(cmd, formats);
 
     // A secondary buffer inherits no bindings; the cache belongs to this recording only.
     RecordedState recorded;

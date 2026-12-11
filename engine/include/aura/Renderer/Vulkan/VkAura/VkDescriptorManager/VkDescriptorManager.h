@@ -27,6 +27,8 @@ namespace vk
  * - Descriptor pools are memory allocators for descriptor sets
  * - They manage a pool of memory from which descriptor sets can be allocated
  * - They specify the maximum number and types of descriptors that can be allocated
+ *
+ * https://docs.vulkan.org/guide/latest/extensions/VK_EXT_descriptor_indexing.html
  */
 class VkDescriptorManager
 {
@@ -39,10 +41,9 @@ class VkDescriptorManager
      *        VkDeviceManager::maxBindlessTextures() resolved against the real
      *        device, never kDesiredBindlessTextures directly -- the pool has
      *        to reserve exactly what the descriptor set layouts declare.
-     * @param pool_size Uniform-buffer descriptors to reserve (the transform
-     *        and light UBO sets, one pair per swapchain image, freed and
-     *        reallocated on every resize -- see VulkanRenderer::_destroySwapchainResources).
-     *        Texture count does not scale this pool at all anymore.
+     * @param pool_size Uniform and storage buffer descriptors to reserve: one
+     *        set per frame in flight for the camera and lights and for the
+     *        skinning joints, allocated once. Textures do not count here.
      */
     VkDescriptorManager(VkDevice *vkDevice, u32 bindlessTextureCapacity, i32 pool_size = 256);
 
@@ -69,9 +70,6 @@ class VkDescriptorManager
     void updateDescriptorSet(VkDescriptorSet descriptorSet, u32 binding, VkBuffer buffer, VkDeviceSize size,
                              VkDeviceSize offset = 0, VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
 
-    void updateCombinedImageSamplerDescriptorSet(VkDescriptorSet descriptorSet, u32 binding, VkImageView imageView,
-                                                 VkSampler sampler);
-
     /**
      * Writes one element of a bindless combined-image-sampler array binding
      * (VulkanRenderer's set 1 texture array), rather than element 0 of an
@@ -83,26 +81,6 @@ class VkDescriptorManager
      */
     void updateTextureArrayElement(VkDescriptorSet descriptorSet, u32 binding, u32 arrayElement, VkImageView imageView,
                                    VkSampler sampler);
-
-    /**
-     * Frees every set in @p sets back to the pool (requires
-     * VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, set by the
-     * constructor) and clears the vector. Used for the per-image transform/
-     * light sets, which are freed and reallocated on every swapchain resize
-     * rather than accumulating in the pool across the renderer's lifetime.
-     */
-    void freeDescriptorSets(std::vector<VkDescriptorSet> &sets);
-
-    /**
-     * Binds a descriptor set to a command buffer
-     * @param commandBuffer The command buffer to bind to
-     * @param pipelineLayout The pipeline layout
-     * @param descriptorSet The descriptor set to bind
-     * @param bindPoint The pipeline bind point (graphics or compute)
-     */
-    void bindDescriptorSet(VkCommandBuffer commandBuffer, VkPipelineLayout pipelineLayout,
-                           VkDescriptorSet descriptorSet,
-                           VkPipelineBindPoint bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS);
 
     /**
      * Cleans up the descriptor pool

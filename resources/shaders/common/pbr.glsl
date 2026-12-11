@@ -1,5 +1,4 @@
-// Metallic-roughness shading for the GLSL scene shaders, Vulkan and OpenGL alike; mtl_shader3d.metal
-// mirrors it. GLSL 3.30 on purpose: OpenGL compiles it as is, glslc through #include.
+// Metallic-roughness shading for the Vulkan scene shader, which #includes it; wgpu_pbr.wgsl mirrors it.
 
 const uint kNormalMap = 1u;
 const uint kMetallicRoughnessMap = 2u;

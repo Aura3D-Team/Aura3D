@@ -1,6 +1,7 @@
 #include "aura/Renderer/Vulkan/VulkanRenderer.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cstring>
@@ -139,7 +140,7 @@ void declareScene3DInterface(VkGraphicsPipelineManager &pipeline, u32 bindlessTe
 } // namespace
 
 VulkanRenderer::VulkanRenderer(const wma::WindowDetails &windowDetails)
-    : IRenderer(windowDetails), _vkInstanceData({}), _vkDeviceData({}), _vkImageViewData({})
+    : IRenderer(windowDetails), _vkInstanceData({}), _vkDeviceData({})
 {
     INK_INFO << "Renderer - VULKAN";
 
@@ -153,14 +154,10 @@ VulkanRenderer::VulkanRenderer(const wma::WindowDetails &windowDetails)
     _vkDeviceData.vkEnabledLayers = {};
     _vkDeviceData.concurrentQueueFlags = {};
     _vkDeviceData.exclusiveQueueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
-
-    _vkImageViewData = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 }
 
 VulkanRenderer::~VulkanRenderer()
 {
-    if (_vkDeviceManager && _vkDeviceManager->getDevice())
-        vkDeviceWaitIdle(*_vkDeviceManager->getDevice());
     cleanup();
 }
 
@@ -191,9 +188,11 @@ void VulkanRenderer::initialize(AuraSettings *settings, const JobSystem *jobs)
         resolveSampleCount(settings->get(setting::rendererMsaa), _vkDeviceManager->getMaxUsableSampleCount());
 
     _createResourceManagers();
-    _buildSwapchainResources();
     _createUniformBuffers();
     _createDescriptorSets();
+    _buildSwapchainResources();
+    _createPipelines();
+    _pipelineReady = true;
 
     /*
      * Reserves texture-array slot 0 (TextureHandle 1, guaranteed since this is
@@ -206,7 +205,7 @@ void VulkanRenderer::initialize(AuraSettings *settings, const JobSystem *jobs)
      */
     _fallbackTexture = createSolidColorTexture(255, 255, 255, 255);
 
-    _setupCommandBuffers();
+    _cmdBuffers = _vkCommandManager->createCommandBuffer();
 
     _isInitialized = true;
 }
@@ -240,11 +239,13 @@ void VulkanRenderer::_createCoreObjects(bool enableValidation)
     _memoryManager->initialize(*_vkInstance->getVkInstance(), *_vkDeviceManager->getPhysicalDevice(),
                                *_vkDeviceManager->getDevice(), _vmaConfig);
 
-    _queueDataFromExclusiveFlags = _vkDeviceManager->getQueueManager()->getQueues(_vkDeviceData.exclusiveQueueFlags);
     _graphicsIndexFamily = VkQueueManager::findQueueFamilyIndex(
         *_vkDeviceManager->getPhysicalDevice(), _vkDeviceData.exclusiveQueueFlags, *_vkSurfaceManager->getSurface());
     if (_graphicsIndexFamily == VK_QUEUE_FAMILY_IGNORED)
         throw std::runtime_error("Vulkan device cannot present to this window surface");
+    _queue = std::make_unique<VkTimelineQueue>(
+        *_vkDeviceManager->getDevice(),
+        _vkDeviceManager->getQueueManager()->getQueues(_vkDeviceData.exclusiveQueueFlags).front()->queues.front());
 
 #ifdef AURA_ENABLE_DEBUG_MODE
     //! The raw device-memory counters come from VMA's callbacks regardless;
@@ -265,9 +266,7 @@ void VulkanRenderer::_createResourceManagers()
 
     _vkSwapChainManager = std::make_unique<VkSwapChainManager>(*_vkDeviceManager->getPhysicalDevice(), dev,
                                                                *_vkSurfaceManager->getSurface());
-    _vkImageViewsManager = std::make_unique<VkImageViewsManager>(dev);
-    _vkRenderPassManager = std::make_unique<VkRenderPassManager>(dev);
-    _vkFrameBuffersManager = std::make_unique<VkFrameBuffersManager>(dev);
+    _windowAttachments = std::make_unique<VkWindowAttachments>(*_memoryManager, *dev);
     _vkDescriptorManager = std::make_unique<VkDescriptorManager>(dev, _bindlessTextureCapacity);
     _pipelineCache = std::make_unique<VkPipelineCacheFile>(*dev, *_vkDeviceManager->getPhysicalDevice(),
                                                            AuraSettings::get()->get(setting::vulkanPipelineCache));
@@ -284,17 +283,16 @@ void VulkanRenderer::_createResourceManagers()
         vk_shader3d_instanced_vert, vk_shader3d_instanced_vert_len, vk_shader3d_frag, vk_shader3d_frag_len, dev);
     declareScene3DInterface(*_vkInstancedPipelineManager, _bindlessTextureCapacity);
 
-    _vkVertexBufferManager = std::make_unique<VkVertexBufferManager>(_memoryManager.get(), dev);
-    _vkIndexBufferManager = std::make_unique<VkIndexBufferManager>(_memoryManager.get(), dev);
     _vkUniformBufferManager = std::make_unique<VkUniformBufferManager>(_memoryManager.get(), dev);
     _vkLightUniformBufferManager = std::make_unique<VkUniformBufferManager>(_memoryManager.get(), dev);
     _vkCommandManager = std::make_unique<VkCommandManager>(dev, _graphicsIndexFamily);
 
-    _vkTextureManager = std::make_unique<VkTextureManager>(
-        _memoryManager.get(), dev, _vkCommandManager->getThreadCommandPool(),
-        _queueDataFromExclusiveFlags.front()->queues.front(), _vkDeviceManager->maxSamplerAnisotropy());
-
-    _vkRenderSyncManager = std::make_unique<VkRenderSyncManager>(dev);
+    _uploads =
+        std::make_unique<VkUploadQueue>(*_memoryManager, *_queue, *dev, _vkCommandManager->getThreadCommandPool());
+    _geometry = std::make_unique<VkGeometryBuffers>(*_memoryManager, *_uploads);
+    _vkTextureManager = std::make_unique<VkTextureManager>(*_memoryManager, *_uploads, *_queue, *dev,
+                                                           _vkDeviceManager->maxSamplerAnisotropy());
+    _frameSync = std::make_unique<VkFrameSync>(*dev, GetMaxFramesInFlight());
 
     //! Zero configured workers selects hardware concurrency.
     const int configuredThreads = AuraSettings::get()->get(setting::rendererCpuThreads);
@@ -313,7 +311,7 @@ bool VulkanRenderer::reloadShaders(const std::filesystem::path &directory)
 {
     if (!_isInitialized || _recordState != RecordState::Idle)
         return false;
-    vkDeviceWaitIdle(*_vkDeviceManager->getDevice());
+    _queue->waitSubmitted();
     const std::filesystem::path spirv = directory / "vulkan";
     const auto reload = [&](VkGraphicsPipelineManager *manager, const char *vert, const char *frag)
     {
@@ -334,37 +332,37 @@ bool VulkanRenderer::reloadShaders(const std::filesystem::path &directory)
 
 void VulkanRenderer::setupPipeline(const std::string &vertShaderPath, const std::string &fragShaderPath)
 {
+    if (_isInitialized)
+        _queue->waitSubmitted();
     _vkGraphicsPipelineManager =
         std::make_unique<VkGraphicsPipelineManager>(vertShaderPath, fragShaderPath, _vkDeviceManager->getDevice());
-    //! Must match _createResourceManagers()'s pipeline exactly: set 1 has to
-    //! stay layout-compatible with the already-allocated, persistent
-    //! _bindlessTextureSet, which this custom pipeline does not reallocate.
+    //! The same interface as the built-in pipeline's, so the descriptor sets allocated from that one's layouts stay
+    //! compatible: https://docs.vulkan.org/spec/latest/chapters/descriptorsets.html#descriptorsets-compatibility
     declareScene3DInterface(*_vkGraphicsPipelineManager, _bindlessTextureCapacity);
-    if (_isInitialized)
-    {
-        _createDescriptorSets();
-    }
+    if (!_isInitialized)
+        return;
+    _createPipelines();
+    for (const PassFormats &pass : _passes)
+        _vkGraphicsPipelineManager->addPass(pass);
 }
 
 void VulkanRenderer::_createUniformBuffers()
 {
-    const VkSharingMode sharingMode = _vkSwapChainManager->getSwapchainCreateInfoKHR()->imageSharingMode;
-
     /*
      * One set per frame in flight, not per swapchain image.
      *
      * These are written by the CPU every frame, so what has to be guaranteed
      * is that the GPU is finished reading the copy being overwritten and
-     * the only thing that guarantees that here is the per-frame fence waited
-     * on at the top of beginFrame(). That fence is indexed by frame slot, so
-     * the buffers it protects must be too.
+     * the only thing that guarantees that here is the timeline wait at the top
+     * of _acquireFrame(). What it waits for is indexed by frame slot, so the
+     * buffers it protects must be too.
      */
     const u32 framesInFlight = GetMaxFramesInFlight();
     _transformSlots = static_cast<u32>(AuraSettings::get()->get(setting::vulkanTransformSlots));
 
     const VkPhysicalDeviceProperties *properties = nullptr;
     vmaGetPhysicalDeviceProperties(_memoryManager->getAllocator(), &properties);
-    _vkUniformBufferManager->createUniformBuffers(sharingMode, framesInFlight, sizeof(gfx::TransformUBO),
+    _vkUniformBufferManager->createUniformBuffers(VK_SHARING_MODE_EXCLUSIVE, framesInFlight, sizeof(gfx::TransformUBO),
                                                   _transformSlots, properties->limits.minUniformBufferOffsetAlignment);
 
     for (u32 i = 0; i < framesInFlight; ++i)
@@ -373,7 +371,8 @@ void VulkanRenderer::_createUniformBuffers()
     }
     _transformSlotsUsed = 0;
 
-    _vkLightUniformBufferManager->createUniformBuffers(sharingMode, framesInFlight, sizeof(gfx::LightingUBO));
+    _vkLightUniformBufferManager->createUniformBuffers(VK_SHARING_MODE_EXCLUSIVE, framesInFlight,
+                                                       sizeof(gfx::LightingUBO));
 
     //! Fixed size and written only at new entries, so frames in flight never see one change under them.
     if (_materialTable.buffer == VK_NULL_HANDLE)
@@ -449,28 +448,14 @@ u32 VulkanRenderer::_materialIndexOf(MaterialHandle handle) const noexcept
 
 void VulkanRenderer::_createDescriptorSets()
 {
-    if (!_vkGraphicsPipelineManager)
-        return;
-
     _vkGraphicsPipelineManager->createDescriptorSetLayouts();
+    _vkBatchPipelineManager->createDescriptorSetLayouts();
 
-    //! Allocated exactly once and shared by both pipelines, so every texture survives
-    //! swapchain rebuilds and is written once. From the batch layout, which outlives
-    //! the scene manager setupPipeline() can replace; the two are identically defined.
-    if (_bindlessTextureSet == VK_NULL_HANDLE)
-    {
-        _vkBatchPipelineManager->createDescriptorSetLayouts();
-        _bindlessTextureSet =
-            _vkDescriptorManager->allocateDescriptorSet(_vkBatchPipelineManager->getDescriptorSetLayout(0));
-    }
+    //! One table, shared by both pipelines: their layouts for it are identically defined.
+    _bindlessTextureSet =
+        _vkDescriptorManager->allocateDescriptorSet(_vkBatchPipelineManager->getDescriptorSetLayout(0));
 
     const u32 framesInFlight = GetMaxFramesInFlight();
-
-    //! Per frame in flight, matching the buffers they describe.
-    _descSets.resize(framesInFlight);
-    _lightDescSets.resize(framesInFlight);
-
-    // Resizing to the same frame count preserves buffers across swapchain rebuilds.
     _batchVertexBuffers.resize(framesInFlight);
     _batchIndexBuffers.resize(framesInFlight);
     _batchVertexCapacity.resize(framesInFlight);
@@ -479,6 +464,9 @@ void VulkanRenderer::_createDescriptorSets()
     _batchIndexUsed.resize(framesInFlight);
     _batchRetiredBuffers.resize(framesInFlight);
 
+    //! Per frame in flight, matching the buffers they describe.
+    _descSets.resize(framesInFlight);
+    _lightDescSets.resize(framesInFlight);
     for (u32 i = 0; i < framesInFlight; ++i)
     {
         _descSets[i] =
@@ -497,49 +485,42 @@ void VulkanRenderer::_createDescriptorSets()
         _vkDescriptorManager->updateDescriptorSet(_lightDescSets[i], 1, _materialTable.buffer, VK_WHOLE_SIZE, 0,
                                                   VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
     }
-
-    std::vector<VkVertexInputBindingDescription> bindings = {VkVertexBufferManager::getBindingDescription()};
-    auto attributes = VkVertexBufferManager::getAttributeDescriptions();
-
-    PipelineOptions sceneOptions{};
-    sceneOptions.cache = _pipelineCache->handle();
-    sceneOptions.state = PipelineState::DepthTest | PipelineState::DepthWrite | PipelineState::CullBackFaces;
-    sceneOptions.sampleCount = _msaaSamples;
-
-    _vkGraphicsPipelineManager->createPipeline(*_vkRenderPassManager->getRenderPass(),
-                                               *_vkSwapChainManager->getExtent2D(), bindings, attributes,
-                                               VkVertexBufferManager::getAttributeDescriptionCount(), sceneOptions);
-
-    //! Binding 1 steps once per instance: a model matrix (locations 4-7) and a normal matrix's columns (8-10).
-    bindings.push_back({1, sizeof(InstanceData), VK_VERTEX_INPUT_RATE_INSTANCE});
-    for (u32 column = 0; column < 7; ++column)
-        attributes[MAX_ATTRIBUTE_DESCRIPTION_3D + column] = {
-            MAX_ATTRIBUTE_DESCRIPTION_3D + column, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
-            static_cast<u32>(column < 4 ? offsetof(InstanceData, model) + column * sizeof(glm::vec4)
-                                        : offsetof(InstanceData, normalMatrix) + (column - 4) * sizeof(glm::vec4))};
-    _vkInstancedPipelineManager->createPipeline(*_vkRenderPassManager->getRenderPass(),
-                                                *_vkSwapChainManager->getExtent2D(), bindings, attributes,
-                                                MAX_ATTRIBUTE_DESCRIPTION_INSTANCED, sceneOptions);
-
-    _createBatchPipeline();
-    for (CustomPipeline &custom : _customPipelines)
-        _buildCustomPipeline(custom);
-
-    _pipelineReady = true;
 }
 
-void VulkanRenderer::_createBatchPipeline()
+void VulkanRenderer::_createPipelines()
 {
+    PipelineOptions scene{};
+    scene.cache = _pipelineCache->handle();
+    scene.state = PipelineState::DepthTest | PipelineState::DepthWrite | PipelineState::CullBackFaces;
+    const auto attributes = meshVertexAttributes();
+    _vkGraphicsPipelineManager->describe({meshVertexBinding()}, attributes, MAX_ATTRIBUTE_DESCRIPTION_3D, scene);
+    //! Binding 1 steps once per instance.
+    _vkInstancedPipelineManager->describe(
+        {meshVertexBinding(), {1, sizeof(InstanceData), VK_VERTEX_INPUT_RATE_INSTANCE}}, attributes,
+        MAX_ATTRIBUTE_DESCRIPTION_INSTANCED, scene);
+
     // Screen batches sit on the near plane; world batches test existing depth.
     // Blended texels never occlude subsequent geometry through depth writes.
-    PipelineOptions options{};
-    options.cache = _pipelineCache->handle();
-    options.state = PipelineState::DepthTest | PipelineState::AlphaBlend;
-    options.depthCompare = VK_COMPARE_OP_LESS_OR_EQUAL;
-    options.sampleCount = _msaaSamples;
-    _vkBatchPipelineManager->createPipeline(*_vkRenderPassManager->getRenderPass(), *_vkSwapChainManager->getExtent2D(),
-                                            {batchBindingDescription()}, batchAttributeDescriptions(),
-                                            MAX_ATTRIBUTE_DESCRIPTION_BATCH, options);
+    PipelineOptions batch{};
+    batch.cache = _pipelineCache->handle();
+    batch.state = PipelineState::DepthTest | PipelineState::AlphaBlend;
+    batch.depthCompare = VK_COMPARE_OP_LESS_OR_EQUAL;
+    _vkBatchPipelineManager->describe({batchBindingDescription()}, batchAttributeDescriptions(),
+                                      MAX_ATTRIBUTE_DESCRIPTION_BATCH, batch);
+
+    _addPass(_windowFormats);
+}
+
+void VulkanRenderer::_addPass(const PassFormats &pass)
+{
+    if (std::ranges::contains(_passes, pass))
+        return;
+    _vkGraphicsPipelineManager->addPass(pass);
+    _vkInstancedPipelineManager->addPass(pass);
+    _vkBatchPipelineManager->addPass(pass);
+    for (CustomPipeline &custom : _customPipelines)
+        custom.manager->addPass(pass);
+    _passes.push_back(pass);
 }
 
 void VulkanRenderer::_publishTexture(TextureHandle textureHandle)
@@ -575,7 +556,6 @@ void VulkanRenderer::_publishTexture(TextureHandle textureHandle)
 
 void VulkanRenderer::_updateTextureDescriptorSets(TextureHandle textureHandle)
 {
-    //! The table outlives swapchain rebuilds, so a texture created mid-rebuild is still written.
     if (_bindlessTextureSet == VK_NULL_HANDLE)
         return;
 
@@ -587,15 +567,9 @@ void VulkanRenderer::_updateTextureDescriptorSets(TextureHandle textureHandle)
                                                     texture->view, texture->sampler);
 }
 
-void VulkanRenderer::_setupCommandBuffers()
-{
-    _cmdBuffers = _vkCommandManager->createCommandBuffer();
-    _vkRenderSyncManager->create(_imagesCount);
-}
-
 void VulkanRenderer::cleanup()
 {
-    if (_vkDeviceManager && _vkDeviceManager->getDevice())
+    if (_vkDeviceManager && *_vkDeviceManager->getDevice() != VK_NULL_HANDLE)
         vkDeviceWaitIdle(*_vkDeviceManager->getDevice());
 
     /*
@@ -636,44 +610,30 @@ void VulkanRenderer::cleanup()
 
     //! Before the allocator shuts down below, since these hold VMA allocations.
     _destroyBatchBuffers();
-    //! Their framebuffers hold views the texture manager owns, so they go first.
     _destroyRenderTargets();
     _destroyCompute();
     _destroyCustomPipelines();
 
-    if (_vkVertexBufferManager)
-        _vkVertexBufferManager->cleanup();
-    if (_vkIndexBufferManager)
-        _vkIndexBufferManager->cleanup();
-    if (_vkUniformBufferManager)
-        _vkUniformBufferManager->cleanup();
-    if (_vkLightUniformBufferManager)
-        _vkLightUniformBufferManager->cleanup();
     if (_materialTable.buffer != VK_NULL_HANDLE)
         _memoryManager->destroyBuffer(_materialTable);
-    if (_vkTextureManager)
-        _vkTextureManager->cleanup();
-    if (_depth.isValid())
-        _destroyDepthResources();
-    if (_msaaColor.isValid())
-        _destroyMsaaColorResources();
 
     _vkDescriptorManager.reset();
-    _vkFrameBuffersManager.reset();
     _vkBatchPipelineManager.reset();
     _vkInstancedPipelineManager.reset();
     _vkGraphicsPipelineManager.reset();
+    _passes.clear();
     _pipelineCache.reset();
-    _vkRenderPassManager.reset();
-    _vkImageViewsManager.reset();
+    _windowAttachments.reset();
     _vkSwapChainManager.reset();
-    _vkCommandManager.reset();
-    _vkRenderSyncManager.reset();
-    _vkVertexBufferManager.reset();
-    _vkIndexBufferManager.reset();
     _vkUniformBufferManager.reset();
     _vkLightUniformBufferManager.reset();
+    //! Before the upload queue they copy through, which goes before the command pool its buffers come from.
     _vkTextureManager.reset();
+    _geometry.reset();
+    _uploads.reset();
+    _vkCommandManager.reset();
+    _frameSync.reset();
+    _queue.reset();
 
     if (_memoryManager)
         _memoryManager->shutdown();
@@ -689,43 +649,17 @@ void VulkanRenderer::cleanup()
 
 VertexBufferHandle VulkanRenderer::createVertexBuffer(std::vector<gfx::Vertex3D> &&vertices)
 {
-    auto handle = _nextVbHandle++;
-    std::string name = "vb_" + std::to_string(handle.value());
-
-    _vkVertexBufferManager->createVertexBuffer(name, _vkCommandManager->getThreadCommandPool(),
-                                               _vkSwapChainManager->getSwapchainCreateInfoKHR()->imageSharingMode,
-                                               _queueDataFromExclusiveFlags.front()->queues.front(),
-                                               std::move(vertices));
-
-    //! Resolve once here so the draw path never has to (see _vbByHandle).
-    _vbByHandle.resize(handle.value());
-    _vbByHandle[handle.value() - 1] = _vkVertexBufferManager->getVertexBuffer(name);
-    return handle;
-}
-
-template <typename IndexT> IndexBufferHandle VulkanRenderer::_createIndexBufferOf(std::vector<IndexT> &&indices)
-{
-    auto handle = _nextIbHandle++;
-    std::string name = "ib_" + std::to_string(handle.value());
-
-    _vkIndexBufferManager->createIndexBuffer(name, _vkCommandManager->getThreadCommandPool(),
-                                             _vkSwapChainManager->getSwapchainCreateInfoKHR()->imageSharingMode,
-                                             _queueDataFromExclusiveFlags.front()->queues.front(), std::move(indices));
-
-    //! Resolve once here so the draw path never has to (see _ibByHandle).
-    _ibByHandle.resize(handle.value());
-    _ibByHandle[handle.value() - 1] = _vkIndexBufferManager->getIndexBuffer(name);
-    return handle;
+    return _geometry->createVertices(vertices);
 }
 
 IndexBufferHandle VulkanRenderer::createIndexBuffer(std::vector<u16> &&indices)
 {
-    return _createIndexBufferOf(std::move(indices));
+    return _geometry->createIndices(indices);
 }
 
 IndexBufferHandle VulkanRenderer::createIndexBuffer(std::vector<u32> &&indices)
 {
-    return _createIndexBufferOf(std::move(indices));
+    return _geometry->createIndices(indices);
 }
 
 TextureHandle VulkanRenderer::createTextureFromPixels(const u8 *rgbaPixels, u32 width, u32 height)
@@ -873,9 +807,8 @@ bool VulkanRenderer::_prepareWindow()
 IRenderer::FrameReach VulkanRenderer::_acquireFrame()
 {
     _recordState = RecordState::Idle;
-    //! Before the fence wait and anything recorded: a rebuild waits for the device and replaces what the frame's
-    //! window pass would use. A window that cannot be readied only takes this frame's window pass away; its
-    //! offscreen work still records.
+    //! Before anything is recorded: a rebuild waits for the queue and replaces what the frame's window pass would use.
+    //! A window that cannot be readied only takes this frame's window pass away; its offscreen work still records.
     const bool windowUsable = windowShowable() && _prepareWindow();
 
     if (!_pipelineReady)
@@ -885,11 +818,11 @@ IRenderer::FrameReach VulkanRenderer::_acquireFrame()
 
     {
         AURA_FRAME_SCOPE(FramePhase::WaitFence);
-        _vkRenderSyncManager->waitForFences(_currentFrame);
+        _frameSync->wait(*_queue, _currentFrame);
     }
 
     /*
-     * Immediately after the fence wait and nowhere else. This slot's previous
+     * Immediately after that wait and nowhere else. This slot's previous
      * submission has just been proven complete, so its two timestamps are
      * guaranteed readable and the read costs nothing; asking for them any
      * earlier would mean blocking the CPU on the GPU purely to measure it.
@@ -909,10 +842,8 @@ IRenderer::FrameReach VulkanRenderer::_acquireFrame()
     _recordState = RecordState::Recording;
     _windowPassRecorded = false;
 
-    _vkRenderSyncManager->resetFences(_currentFrame);
-
     /*
-     * Safe only because the fence wait above has already retired this frame
+     * Safe only because the wait above has already retired this frame
      * slot's previous submission: the reset recycles every command buffer in
      * the frame's pools, on every thread that recorded into them.
      */
@@ -934,8 +865,8 @@ IRenderer::FrameReach VulkanRenderer::_acquireFrame()
     _sceneCmd = VK_NULL_HANDLE;
 
     /*
-     * Past this frame slot's fence, so anything the previous use of it left
-     * behind is finished with. Both halves of the batches' frame state belong
+     * The GPU is done with this frame slot, so anything the previous use of it
+     * left behind is finished with. Both halves of the batches' frame state belong
      * here: the running offsets start over, and the buffers a mid-frame grow
      * orphaned are only safe to free now.
      */
@@ -964,8 +895,8 @@ bool VulkanRenderer::_acquireWindowTarget()
     u32 imageIndex = 0;
     {
         AURA_FRAME_SCOPE(FramePhase::Acquire);
-        imageIndex = _vkSwapChainManager->acquireNextImage(
-            _vkRenderSyncManager->getImageAvailableSemaphores()[_currentFrame], _windowManagerApi->getWindowFlags());
+        imageIndex = _vkSwapChainManager->acquireNextImage(_frameSync->acquired(_currentFrame),
+                                                           _windowManagerApi->getWindowFlags());
     }
 
     //! Out of date or surface lost: the next frame rebuilds, and this one keeps only its offscreen work.
@@ -986,54 +917,105 @@ void VulkanRenderer::_openRenderPass()
     if (!_pipelineReady)
         return;
 
-    _beginPass(*_vkRenderPassManager->getRenderPass(), _vkFrameBuffersManager->getFrameBuffers()[_currentImageIndex],
-               *_vkSwapChainManager->getExtent2D(), _vkRenderPassManager->hasDepth());
+    const VkWindowAttachments &attachments = *_windowAttachments;
+    _beginPass({
+        .formats = _windowFormats,
+        .extent = *_vkSwapChainManager->getExtent2D(),
+        .colour = _vkSwapChainManager->getSwapChainImages()[_currentImageIndex],
+        .colourView = attachments.swapchainView(_currentImageIndex),
+        .multisampled = attachments.multisampled().image.image,
+        .multisampledView = attachments.multisampled().view,
+        .depth = attachments.depth().image.image,
+        .depthView = attachments.depth().view,
+        .rest = ImageUse::Present,
+    });
     _windowPassRecorded = true;
 }
 
-void VulkanRenderer::_beginPass(VkRenderPass pass, VkFramebuffer framebuffer, VkExtent2D extent, bool clearDepth,
-                                bool depthOnly)
+void VulkanRenderer::_beginPass(const PassTarget &target)
 {
     //! endRenderPass() appends the scene buffer after ending it, where it must not throw.
     _chunkCmds.reserve(1);
     VkCommandBuffer cmd = _cmdBuffers[_currentFrame];
 
-    _vkGraphicsPipelineManager->selectPass(pass);
-    _vkBatchPipelineManager->selectPass(pass);
-    _vkInstancedPipelineManager->selectPass(pass);
+    _vkGraphicsPipelineManager->selectPass(target.formats);
+    _vkBatchPipelineManager->selectPass(target.formats);
+    _vkInstancedPipelineManager->selectPass(target.formats);
     for (CustomPipeline &custom : _customPipelines)
-        custom.manager->selectPass(pass);
-    _passRenderPass = pass;
-    _passFramebuffer = framebuffer;
-    _passExtent = extent;
+        custom.manager->selectPass(target.formats);
+    _pass = target;
 
-    //! The swapchain pass's depth attachment sits at index 1 with or without MSAA, like a target's; a depth-only
-    //! pass has it alone, at index 0.
-    const VkClearValue depthClear{.depthStencil = {1.0f, 0}};
-    const std::array<VkClearValue, 2> clearValues =
-        depthOnly
-            ? std::array<VkClearValue, 2>{depthClear, depthClear}
-            : std::array<VkClearValue, 2>{VkClearValue{.color = {{_clearR, _clearG, _clearB, _clearA}}}, depthClear};
-    const VkRenderPassBeginInfo begin{
-        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = pass,
-        .framebuffer = framebuffer,
-        .renderArea = {{0, 0}, extent},
-        .clearValueCount = !depthOnly && clearDepth ? 2u : 1u,
-        .pClearValues = clearValues.data(),
+    /*
+     * Everything is cleared, so nothing has to survive the transition into the pass: `discard` throughout. What does
+     * matter is the order against the last use of each image, which its `from` names. The window's depth and
+     * multisampled images are one of each for all frames in flight, so for them that last use is the previous
+     * frame's pass, possibly still running.
+     */
+    std::array<ImageTransition, 3> transitions{};
+    u32 transitionCount = 0;
+    const bool colour = target.colour != VK_NULL_HANDLE;
+    if (colour)
+        transitions[transitionCount++] = {
+            .image = target.colour, .from = target.rest, .to = ImageUse::ColourAttachment, .discard = true};
+    if (target.multisampled != VK_NULL_HANDLE)
+        transitions[transitionCount++] = {.image = target.multisampled,
+                                          .from = ImageUse::ColourAttachment,
+                                          .to = ImageUse::ColourAttachment,
+                                          .discard = true};
+    if (target.depth != VK_NULL_HANDLE)
+        transitions[transitionCount++] = {.image = target.depth,
+                                          .from = colour ? ImageUse::DepthAttachment : target.rest,
+                                          .to = ImageUse::DepthAttachment,
+                                          .discard = true,
+                                          .aspect = VK_IMAGE_ASPECT_DEPTH_BIT};
+    recordTransitions(cmd, {transitions.data(), transitionCount});
+
+    //! With MSAA only the resolved picture is kept; the samples never leave the tile memory of a GPU that has it.
+    //! https://docs.vulkan.org/samples/latest/samples/performance/msaa/README.html
+    const bool resolve = target.multisampled != VK_NULL_HANDLE;
+    const VkRenderingAttachmentInfo colourAttachment{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = resolve ? target.multisampledView : target.colourView,
+        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .resolveMode = resolve ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE,
+        .resolveImageView = resolve ? target.colourView : VK_NULL_HANDLE,
+        .resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = resolve ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE,
+        .clearValue = {.color = {{_clearR, _clearG, _clearB, _clearA}}},
     };
-    vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
-
+    const VkRenderingAttachmentInfo depthAttachment{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = target.depthView,
+        .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        //! Depth is wanted after the pass only where it is the picture.
+        .storeOp = colour ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE,
+        .clearValue = {.depthStencil = {1.0f, 0}},
+    };
+    const VkRenderingInfo rendering{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+        .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
+        .renderArea = {{0, 0}, target.extent},
+        .layerCount = 1,
+        .colorAttachmentCount = target.formats.colourCount(),
+        .pColorAttachments = &colourAttachment,
+        .pDepthAttachment = target.depth != VK_NULL_HANDLE ? &depthAttachment : nullptr,
+    };
+    vkCmdBeginRendering(cmd, &rendering);
     _recordState = RecordState::InPass;
-
-    _sceneCmd = _vkCommandManager->acquireSecondaryCommandBuffer(_currentFrame);
-    VkCommandManager::beginSecondaryCommandBuffer(_sceneCmd, pass, framebuffer);
-
-    // Secondary buffers inherit no pipeline bindings.
-    _recorded.reset();
+    _openSceneCommands();
 
     if (_transformSlotsUsed == 0)
         _publishTransform();
+}
+
+void VulkanRenderer::_openSceneCommands()
+{
+    _sceneCmd = _vkCommandManager->acquireSecondaryCommandBuffer(_currentFrame);
+    VkCommandManager::beginSecondaryCommandBuffer(_sceneCmd, _pass.formats);
+    // Secondary buffers inherit no pipeline bindings.
+    _recorded.reset();
 }
 
 void VulkanRenderer::endRenderPass()
@@ -1054,7 +1036,14 @@ void VulkanRenderer::endRenderPass()
     if (!_chunkCmds.empty())
         vkCmdExecuteCommands(cmd, static_cast<u32>(_chunkCmds.size()), _chunkCmds.data());
 
-    VkRenderPassManager::endRenderPass(cmd);
+    vkCmdEndRendering(cmd);
+    //! The picture goes back to its resting use, where a present, a later pass or a readback expects it.
+    const bool colour = _pass.colour != VK_NULL_HANDLE;
+    recordTransition(cmd, {.image = colour ? _pass.colour : _pass.depth,
+                           .from = colour ? ImageUse::ColourAttachment : ImageUse::DepthAttachment,
+                           .to = _pass.rest,
+                           .aspect = static_cast<VkImageAspectFlags>(colour ? VK_IMAGE_ASPECT_COLOR_BIT
+                                                                            : VK_IMAGE_ASPECT_DEPTH_BIT)});
     _recordState = RecordState::Recording;
 
     _sceneCmd = VK_NULL_HANDLE;
@@ -1074,8 +1063,6 @@ bool VulkanRenderer::_presentFrame()
         endRenderPass();
     }
 
-    _vkTextureManager->flushUploads();
-
     VkCommandBuffer cmd = _cmdBuffers[_currentFrame];
 
 #ifdef AURA_PROFILE_FRAME
@@ -1087,26 +1074,30 @@ bool VulkanRenderer::_presentFrame()
 
     VkCommandManager::endCommandBuffer(cmd);
 
-    VkQueue graphicsQueue = _queueDataFromExclusiveFlags.front()->queues.front();
+    VkSemaphore renderFinished = windowFrame ? _frameSync->renderFinished(_currentImageIndex) : VK_NULL_HANDLE;
     {
         AURA_FRAME_SCOPE(FramePhase::Submit);
-        //! Without an image there is nothing to wait for and no present to signal; the fence still retires the slot.
-        VkQueueManager::submitCmdIntoQueue(
-            graphicsQueue, &cmd,
-            windowFrame ? &_vkRenderSyncManager->getImageAvailableSemaphores()[_currentFrame] : nullptr,
-            //! Per image, not per frame slot: this one is consumed by the
-            //! present below, whose completion the frame fence does not cover.
-            windowFrame ? &_vkRenderSyncManager->getRenderFinishedSemaphores()[_currentImageIndex] : nullptr,
-            _vkRenderSyncManager->getInFlightFences()[_currentFrame]);
+        //! The uploads first, in the same submission: the barriers that end them hold for the frame's commands too.
+        std::array<VkCommandBuffer, 2> commands{};
+        u32 count = 0;
+        if (VkCommandBuffer uploads = _uploads->close(); uploads != VK_NULL_HANDLE)
+            commands[count++] = uploads;
+        commands[count++] = cmd;
+        const u64 value = _queue->submit({
+            .commands = {commands.data(), count},
+            .acquired = windowFrame ? _frameSync->acquired(_currentFrame) : VK_NULL_HANDLE,
+            .renderFinished = renderFinished,
+        });
+        _uploads->submitted(value);
+        _frameSync->submitted(_currentFrame, value);
     }
 
     bool presented = false;
     if (windowFrame)
     {
         AURA_FRAME_SCOPE(FramePhase::Present);
-        presented = _vkSwapChainManager->presentBackToSwapChain(
-            graphicsQueue, &_vkRenderSyncManager->getRenderFinishedSemaphores()[_currentImageIndex], _currentImageIndex,
-            _windowManagerApi->getWindowFlags());
+        presented = _vkSwapChainManager->presentBackToSwapChain(_queue->handle(), renderFinished, _currentImageIndex,
+                                                                _windowManagerApi->getWindowFlags());
     }
 
     //! A rotation can raise its size event before the surface has the new size; the swapchain was then built to the
@@ -1157,12 +1148,12 @@ void VulkanRenderer::_bindDrawState(VkCommandBuffer cmd)
     draw.textureIndex = _textureArrayIndexOf(_currentTexture);
     draw.materialIndex = _materialIndexOf(_currentMaterialHandle);
 
-    if (const VertexBufferInfo *vb = _vertexBufferOf(_currentVertexBuffer))
-        draw.vertexBuffer = vb->buffer;
+    if (const VertexBufferInfo *vb = _geometry->find(_currentVertexBuffer))
+        draw.vertexBuffer = vb->memory.buffer;
 
-    if (const IndexBufferInfo *ib = _indexBufferOf(_currentIndexBuffer))
+    if (const IndexBufferInfo *ib = _geometry->find(_currentIndexBuffer))
     {
-        draw.indexBuffer = ib->buffer;
+        draw.indexBuffer = ib->memory.buffer;
         draw.indexType = ib->indexType;
     }
 
@@ -1173,7 +1164,7 @@ SceneBindings VulkanRenderer::_sceneBindings() const
 {
     return {_vkGraphicsPipelineManager.get(),
             {_descSets[_currentFrame], _bindlessTextureSet, _lightDescSets[_currentFrame]},
-            _passExtent,
+            _pass.extent,
             static_cast<u32>(_vkUniformBufferManager->getSlotStride() *
                              (_transformSlotsUsed > 0 ? _transformSlotsUsed - 1 : 0))};
 }
@@ -1183,7 +1174,7 @@ void VulkanRenderer::drawIndexed(u32 indexCount, u32 instanceCount)
     if (_recordState != RecordState::InPass || !_pipelineReady || _sceneCmd == VK_NULL_HANDLE)
         return;
 
-    //! The subpass was begun in SECONDARY_COMMAND_BUFFERS mode, so this must
+    //! The pass was begun for secondary command buffers, so this must
     //! record into the scene secondary buffer, never into _cmdBuffers.
     VkCommandBuffer cmd = _sceneCmd;
     _bindDrawState(cmd);
@@ -1214,7 +1205,7 @@ void VulkanRenderer::drawMeshes(std::span<const DrawItem> items)
 
     /*
      * Resolve every handle up front, on this thread. Two reasons, both
-     * load-bearing: the workers then never read _meshes/_materials/_vbByHandle
+     * load-bearing: the workers then never read _meshes/_materials/_geometry
      * (containers this thread may grow between frames), and the inner
      * recording loop becomes a linear walk over a compact POD array instead of
      * a chain of handle lookups. Resolution is a few array loads per item --
@@ -1236,15 +1227,15 @@ void VulkanRenderer::drawMeshes(std::span<const DrawItem> items)
 
         _currentVertexBuffer = mesh->vertexBuffer;
         _currentIndexBuffer = mesh->indexBuffer;
-        const VertexBufferInfo *vb = _vertexBufferOf(mesh->vertexBuffer);
-        const IndexBufferInfo *ib = _indexBufferOf(mesh->indexBuffer);
+        const VertexBufferInfo *vb = _geometry->find(mesh->vertexBuffer);
+        const IndexBufferInfo *ib = _geometry->find(mesh->indexBuffer);
         if (!vb || !ib)
             continue;
 
         ResolvedDraw &draw = _resolvedDraws.emplace_back();
         draw.model = item.model;
-        draw.vertexBuffer = vb->buffer;
-        draw.indexBuffer = ib->buffer;
+        draw.vertexBuffer = vb->memory.buffer;
+        draw.indexBuffer = ib->memory.buffer;
         draw.indexType = ib->indexType;
         draw.indexCount = mesh->indexCount;
         draw.textureIndex = _textureArrayIndexOf(_currentTexture);
@@ -1255,8 +1246,6 @@ void VulkanRenderer::drawMeshes(std::span<const DrawItem> items)
         return;
 
     const SceneBindings bindings = _sceneBindings();
-    VkRenderPass renderPass = _passRenderPass;
-    VkFramebuffer framebuffer = _passFramebuffer;
 
     // Small batches stay inline to avoid worker wakeups and secondary-buffer setup.
     const size_t maxChunks = _resolvedDraws.size() / _minDrawsPerChunk;
@@ -1317,7 +1306,7 @@ void VulkanRenderer::drawMeshes(std::span<const DrawItem> items)
             // Each participant, including the caller, acquires from its own command pool.
             VkCommandBuffer cmd = _vkCommandManager->acquireSecondaryCommandBuffer(_currentFrame);
             _chunkCmds[firstChunkCmd + chunk] = cmd;
-            recordChunk(cmd, renderPass, framebuffer, bindings, slice);
+            recordChunk(cmd, _pass.formats, bindings, slice);
         };
         // run() joins before returning or throwing; std::ref avoids allocating the callback.
         _recordPool->run(chunkCount, std::ref(record));
@@ -1331,15 +1320,11 @@ void VulkanRenderer::drawMeshes(std::span<const DrawItem> items)
          * rest of the frame must still have somewhere to record.
          */
         _chunkCmds.resize(firstChunkCmd);
-        _sceneCmd = _vkCommandManager->acquireSecondaryCommandBuffer(_currentFrame);
-        VkCommandManager::beginSecondaryCommandBuffer(_sceneCmd, renderPass, framebuffer);
-        _recorded.reset();
+        _openSceneCommands();
         throw;
     }
 
-    _sceneCmd = _vkCommandManager->acquireSecondaryCommandBuffer(_currentFrame);
-    VkCommandManager::beginSecondaryCommandBuffer(_sceneCmd, renderPass, framebuffer);
-    _recorded.reset();
+    _openSceneCommands();
 }
 
 void VulkanRenderer::drawMeshInstanced(MeshHandle mesh, MaterialHandle material, std::span<const glm::mat4> models)
@@ -1349,8 +1334,8 @@ void VulkanRenderer::drawMeshInstanced(MeshHandle mesh, MaterialHandle material,
         return;
     bindMaterial(material);
     const MeshRecord *record = getMesh(mesh);
-    const VertexBufferInfo *vb = record ? _vertexBufferOf(record->vertexBuffer) : nullptr;
-    const IndexBufferInfo *ib = record ? _indexBufferOf(record->indexBuffer) : nullptr;
+    const VertexBufferInfo *vb = record ? _geometry->find(record->vertexBuffer) : nullptr;
+    const IndexBufferInfo *ib = record ? _geometry->find(record->indexBuffer) : nullptr;
     if (!vb || !ib)
         return;
 
@@ -1366,8 +1351,8 @@ void VulkanRenderer::drawMeshInstanced(MeshHandle mesh, MaterialHandle material,
         return;
 
     ResolvedDraw draw;
-    draw.vertexBuffer = vb->buffer;
-    draw.indexBuffer = ib->buffer;
+    draw.vertexBuffer = vb->memory.buffer;
+    draw.indexBuffer = ib->memory.buffer;
     draw.indexType = ib->indexType;
     draw.indexCount = record->indexCount;
     draw.textureIndex = _textureArrayIndexOf(_currentTexture);

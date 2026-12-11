@@ -18,19 +18,21 @@
 //! drawMeshInstanced()'s pipeline: the four per-vertex inputs plus a model and a normal matrix per instance.
 #define MAX_ATTRIBUTE_DESCRIPTION_INSTANCED 11
 #define MAX_ATTRIBUTE_DESCRIPTION MAX_ATTRIBUTE_DESCRIPTION_INSTANCED
-#define MAX_SHADER_MODULES 8
-#define MAX_DESCRIPTOR_SETS 4
-#define MAX_BINDING_COUNT 16
 
-//! Not every Vulkan header in the wild has 1.4's version macro yet (e.g. the
-//! Android NDK's bundled headers currently top out at 1.3) -- fall back to
-//! the newest one actually available rather than hard-requiring 1.4.
-#if defined(VK_API_VERSION_1_4)
+/**
+ * @brief The Vulkan version asked of the instance: the newest these headers know.
+ *
+ * Vulkan 1.3 is the floor, for the headers here and for the device in VkDeviceManager: dynamic rendering and
+ * synchronization2 are core there, and they are how this backend draws and synchronizes. The fallback is for headers
+ * that stop at 1.3, as the Android NDK's do.
+ * https://docs.vulkan.org/guide/latest/versions.html
+ */
+#if !defined(VK_API_VERSION_1_3)
+#error "Aura3D's Vulkan backend needs Vulkan headers 1.3 or newer"
+#elif defined(VK_API_VERSION_1_4)
 inline constexpr u32 kVulkanApiVersion = VK_API_VERSION_1_4;
-#elif defined(VK_API_VERSION_1_3)
-inline constexpr u32 kVulkanApiVersion = VK_API_VERSION_1_3;
 #else
-inline constexpr u32 kVulkanApiVersion = VK_API_VERSION_1_2;
+inline constexpr u32 kVulkanApiVersion = VK_API_VERSION_1_3;
 #endif
 
 /**
@@ -65,10 +67,10 @@ namespace vk
  * @brief Frames the CPU may record ahead of the GPU.
  *
  * Every per-frame resource is replicated this many times -- command buffers,
- * fences, semaphores, the transform/light uniform buffers and their descriptor
+ * acquire semaphores, the transform/light uniform buffers and their descriptor
  * sets, the overlay's vertex/index buffers -- so that recording frame N+1
- * never touches memory frame N is still being rendered from. The per-frame
- * fence waited on in beginFrame() is what enforces that, and it is indexed by
+ * never touches memory frame N is still being rendered from. The timeline
+ * value waited for in _acquireFrame() is what enforces that (VkFrameSync), and it is indexed by
  * frame slot, so anything the CPU rewrites per frame must be indexed by frame
  * slot too (not by swapchain image, whose index acquire hands back before the
  * presentation engine has actually released it).
@@ -93,12 +95,6 @@ namespace vk
 template <typename T> using VkFixedArray = std::vector<T>;
 
 template <typename T> using AttributeDescriptionArray = std::array<T, MAX_ATTRIBUTE_DESCRIPTION>;
-
-template <typename T> using ShaderModuleArray = std::array<T, MAX_SHADER_MODULES>;
-
-template <typename T> using DescriptorSetArray = std::array<T, MAX_DESCRIPTOR_SETS>;
-
-template <typename T> using BindingArray = std::array<T, MAX_BINDING_COUNT>;
 
 namespace aura3d
 {
@@ -138,24 +134,31 @@ struct BatchPushConstants
 };
 
 /**
- * @brief The fixed-function state that differs between the engine's graphics pipelines.
+ * @brief The attachments a pass draws into, as far as a pipeline or a secondary command buffer has to know them.
  *
- * At namespace scope rather than nested in VkGraphicsPipelineManager because a
- * nested class' default member initializers are not usable inside the enclosing
- * class' own declarations, which is where this is wanted as a defaulted
- * parameter.
+ * With dynamic rendering these formats are all that ties a pipeline to a pass, where a VkRenderPass object used to.
+ * Two passes with equal formats share pipelines, and a resized window, whose formats stay the same, rebuilds none.
+ * https://registry.khronos.org/vulkan/specs/latest/man/html/VkPipelineRenderingCreateInfo.html
  */
+struct PassFormats
+{
+    VkFormat colour = VK_FORMAT_UNDEFINED; //!< UNDEFINED for a depth-only pass.
+    VkFormat depth = VK_FORMAT_UNDEFINED;  //!< UNDEFINED for a pass without depth.
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+
+    [[nodiscard]] u32 colourCount() const noexcept
+    {
+        return colour != VK_FORMAT_UNDEFINED ? 1u : 0u;
+    }
+    bool operator==(const PassFormats &) const = default;
+};
+
+//! The fixed-function state that differs between the engine's graphics pipelines, whatever pass they draw in.
 struct PipelineOptions
 {
     PipelineState state = PipelineState::DepthWrite;
     VkCompareOp depthCompare = VK_COMPARE_OP_LESS;
     VkPipelineCache cache = VK_NULL_HANDLE; //! Compiles land in, and are reused from, this cache.
-    u32 colorAttachments = 1;               //! 0 for a depth-only pass.
-
-    //! Must match the sample count the render pass this pipeline is built
-    //! against was created with (VkRenderPassManager::createRenderPass) --
-    //! every pipeline bound within a subpass shares its multisample state.
-    VkSampleCountFlagBits sampleCount = VK_SAMPLE_COUNT_1_BIT;
 };
 
 /**
@@ -214,18 +217,6 @@ struct SwapChainSupportDetails
 };
 
 /**
- * @brief Stores command pool creation info and Vulkan command pool.
- *
- * This struct holds the necessary information and Vulkan command pool (`VkCommandPool`)
- * for managing command buffers in a Vulkan application.
- */
-struct VkCommandPoolData
-{
-    VkCommandPoolCreateInfo commandPoolInfo; /**< Information for creating a Vulkan command pool. */
-    VkCommandPool commandPool;               /**< Vulkan command pool for submitting command buffers. */
-};
-
-/**
  * @brief Describes a single descriptor binding within a descriptor set layout.
  *
  * Used when building VkDescriptorSetLayoutBinding entries for pipeline creation.
@@ -263,91 +254,6 @@ struct DescriptorSetLayoutInfo
 
     DescriptorSetLayoutInfo() : setIndex(0)
     {
-    }
-};
-
-/**
- * @brief Subresource range parameters used when creating a VkImageView.
- *
- * Passed to VkImageViewsManager::createImageViews() to configure the
- * aspect mask, mip levels, and array layers for each swapchain image view.
- */
-struct ImageViewData
-{
-    VkImageAspectFlags aspectMask; //! Aspect to expose (e.g. VK_IMAGE_ASPECT_COLOR_BIT).
-    u32 baseMipLevel;              //! First mip level accessible to the view.
-    u32 levelCount;                //! Number of mip levels accessible.
-    u32 baseArrayLayer;            //! First array layer accessible.
-    u32 layerCount;                //! Number of array layers accessible.
-};
-
-/**
- * @brief Base metadata shared by all GPU buffer types managed through VMA.
- */
-struct AuraBufferInfo
-{
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VmaAllocation allocation = VK_NULL_HANDLE;
-    VkDeviceSize memoryOffset = 0;
-    void *mappedPointer = nullptr;
-};
-
-/**
- * @brief Metadata for a vertex buffer, extending AuraBufferInfo.
- */
-struct VertexBufferInfo : public AuraBufferInfo
-{
-    size_t vertexCount = 0; //! Number of vertices stored in the buffer.
-};
-
-/**
- * @brief Metadata for an index buffer, extending AuraBufferInfo.
- */
-struct IndexBufferInfo : public AuraBufferInfo
-{
-    u32 indexCount = 0; //! Number of indices stored in the buffer.
-    //! Width of each index, recorded at upload time and replayed by
-    //! vkCmdBindIndexBuffer so 32-bit meshes are not truncated.
-    VkIndexType indexType = VK_INDEX_TYPE_UINT16;
-};
-
-/**
- * @brief Aggregates the depth buffer image and its VMA allocation.
- */
-struct DepthResources
-{
-    VkImage image = VK_NULL_HANDLE;
-    VmaAllocation allocation = VK_NULL_HANDLE;
-    VkFormat format = VK_FORMAT_D32_SFLOAT;
-
-    bool isValid() const
-    {
-        return image != VK_NULL_HANDLE;
-    }
-    void reset()
-    {
-        image = VK_NULL_HANDLE;
-        allocation = VK_NULL_HANDLE;
-    }
-};
-
-/**
- * @brief Aggregates the transient multisampled color image and its VMA
- *        allocation, used only when MSAA (graphics.msaa_samples > 1) is active.
- */
-struct MsaaColorResources
-{
-    VkImage image = VK_NULL_HANDLE;
-    VmaAllocation allocation = VK_NULL_HANDLE;
-
-    bool isValid() const
-    {
-        return image != VK_NULL_HANDLE;
-    }
-    void reset()
-    {
-        image = VK_NULL_HANDLE;
-        allocation = VK_NULL_HANDLE;
     }
 };
 

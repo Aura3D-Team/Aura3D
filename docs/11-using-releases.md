@@ -6,27 +6,29 @@ not building Aura3D itself, but consuming the prebuilt archives attached to a
 project. If you're contributing to Aura3D itself, skip to
 [Development environment](#development-environment) below instead.
 
-Each release ships four archives — one per platform, from
+Each release ships five archives — one per platform, from
 `.github/workflows/release.yml`:
 
 | Archive | Contents | What it is |
 |---|---|---|
-| `aura3d-vX.Y.Z-linux-x86_64.tar.gz` | `lib/libaura3d_linux_x86_64.a`, `include/aura/*.h`, `lib/cmake/Aura3D/*` | A library to link into your own app |
-| `aura3d-vX.Y.Z-windows-x86_64.zip` | `lib/aura3d_windows_amd64.lib`, `include/aura/*.h`, `lib/cmake/Aura3D/*` | The Windows/MSVC equivalent of the Linux archive above |
-| `aura3d-vX.Y.Z-android-arm64-v8a.tar.gz` | `lib/libaura3d_android_arm64_v8a.a`, `include/aura/*.h`, `lib/cmake/Aura3D/*`, `examples/aura3d-sandbox-debug.apk` | A library to embed in your own Android app, plus a ready-to-install debug build of the Sandbox demo |
+| `aura3d-vX.Y.Z-linux-x86_64.tar.gz` | `lib/libaura3d_linux_x86_64.a`, `lib/libwgpu_native_linux_x86_64.a`, `include/aura/*.h`, `lib/cmake/Aura3D/*` | A library to link into your own app |
+| `aura3d-vX.Y.Z-windows-x86_64.zip` | `lib/aura3d_windows_amd64.lib`, `lib/libwgpu_native_windows_amd64.lib`, `include/aura/*.h`, `lib/cmake/Aura3D/*` | The Windows/MSVC equivalent of the Linux archive above |
+| `aura3d-vX.Y.Z-macos-arm64.tar.gz` | `lib/libaura3d_macos_arm64.a`, `lib/libwgpu_native_macos_arm64.a`, `include/aura/*.h`, `lib/cmake/Aura3D/*` | The Apple Silicon equivalent |
+| `aura3d-vX.Y.Z-android-arm64-v8a.tar.gz` | `lib/libaura3d_android_arm64_v8a.a`, `lib/libwgpu_native_android_arm64_v8a.a`, `include/aura/*.h`, `lib/cmake/Aura3D/*`, `examples/aura3d-sandbox-debug.apk` | A library to embed in your own Android app, plus a ready-to-install debug build of the Sandbox demo |
 | `aura3d-vX.Y.Z-wasm.tar.gz` | `lib/libaura3d_wasm32.a`, `include/aura/*.h`, `lib/cmake/Aura3D/*`, `index.html`, `pkg/{Aura3D.js,Aura3D.wasm,settings.json,resources/}` | A library to link into your own Emscripten app, plus the compiled **Sandbox demo** ready to run in a browser |
 
-On Linux, Windows, and Android, the platform-tagged `libaura3d_*.a`/`aura3d_*.lib` already has
+On Linux, Windows, macOS, and Android, the platform-tagged `libaura3d_*.a`/`aura3d_*.lib` already has
 `libwma`/`libink`'s object code merged into it (see the release workflow's
 "Merge wma/ink into a self-contained static library" step) — you
-don't need to separately obtain those two. Vulkan/OpenGL stay external
-system dependencies either way, since those aren't things you'd bundle.
+don't need to separately obtain those two. `libwgpu_native_*` is
+[wgpu-native](https://github.com/gfx-rs/wgpu-native), the WebGPU backend's
+implementation; the CMake package links it for you. Vulkan stays an external
+system dependency, since a driver isn't something you'd bundle.
 
 ## Linux
 
-**Prerequisites to build against it**: a C++23 compiler, CMake, and — only
-for whichever backend(s) your app actually uses — the Vulkan SDK (or
-`libvulkan-dev` + a loader) and/or OpenGL development headers. You do **not**
+**Prerequisites to build against it**: a C++23 compiler, CMake, and the Vulkan
+SDK (or `libvulkan-dev`). You do **not**
 need `libwma`/`libink` installed separately; they're already inside the `.a`.
 
 ```bash
@@ -45,8 +47,8 @@ the CMake package, so your app gets the same.
 
 **To run** an app built this way (or a prebuilt binary someone hands you) the machine
 needs glibc 2.27 or newer, and whatever display and GPU stack it already has: Aura3D
-opens X11, Wayland, ALSA, Vulkan and GL at run time. A missing Vulkan loader falls back to
-OpenGL, then to the software renderer; nothing fails before `main()`.
+opens X11, Wayland, ALSA and Vulkan at run time. A missing Vulkan loader falls back to
+WebGPU over Mesa's OpenGL, then to the software renderer; nothing fails before `main()`.
 
 ## Windows
 
@@ -72,9 +74,9 @@ target_link_libraries(MyGame PRIVATE Aura3D::Aura3D)
 that automatically is configuring your app with the same
 `-DVCPKG_TARGET_TRIPLET=x64-windows-static` and vcpkg toolchain file.
 
-**To run**: the machine needs a working Vulkan driver + loader (or an OpenGL
-driver, depending which backend `settings.json` selects) — ordinary GPU
-driver requirements, nothing Aura3D-specific.
+**To run**: the machine needs a working Vulkan 1.3 driver + loader, or Direct3D 12
+for the WebGPU backend it falls back to — ordinary GPU driver requirements,
+nothing Aura3D-specific.
 
 ## Android
 
@@ -99,7 +101,8 @@ in your own app's CMake configuration — this is what the released `.a` was
 built with, and a mismatch here is an ABI break, not a warning.
 
 **To run**: any device/emulator with Vulkan support (Android's Vulkan is
-part of the OS image, not something a user installs separately).
+part of the OS image, not something a user installs separately). One older than
+Vulkan 1.3 runs the WebGPU backend instead.
 
 **Trying it without building anything first**: `examples/aura3d-sandbox-debug.apk`
 is a debug build of the Sandbox demo, signed with Android's default debug
@@ -125,13 +128,13 @@ Sandbox demo — `apps/Sandbox/CMakeLists.txt` is what Emscripten compiles to
 ```bash
 tar xzf aura3d-vX.Y.Z-wasm.tar.gz
 cd aura3d-wasm
-python3 -m http.server 8080   # file:// won't work — WASM needs real HTTP fetches
+# serve this directory on localhost with the two headers below
 ```
 
-then open `http://localhost:8080` in a browser with WebGL2 support (any
-current Chrome/Firefox/Safari/Edge). There is no install step on the runtime
-side beyond "a browser that supports WebGL2" — this is the OpenGL/WebGL2
-equivalent of the Vulkan driver requirement above.
+then open it in a browser [with WebGPU](https://caniuse.com/webgpu). A browser
+offers WebGPU only to pages from `https://` or `localhost`, and the server must
+send the [COOP/COEP headers](10-platform-builds.md#the-server-must-send-coopcoep-headers),
+which `python3 -m http.server` does not.
 
 ### Building your own WASM app
 
@@ -147,8 +150,9 @@ target_link_libraries(mygame PRIVATE Aura3D::Aura3D)
 ```
 
 `libink`/`libwma` must be built with Emscripten and on `CMAKE_PREFIX_PATH`
-too — they are `find_dependency()`d, not bundled. WebGL2 needs no package;
-it comes from the toolchain's link options.
+too — they are `find_dependency()`d, not bundled. WebGPU needs no package; it
+is a port Emscripten fetches. Your page has to
+[hand the module a GPU device](10-platform-builds.md#the-page-must-request-the-gpu-device).
 
 ## Development environment
 

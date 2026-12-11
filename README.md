@@ -1,7 +1,7 @@
 # Aura3D
 
 A modular C++23 2D/3D rendering engine with three interchangeable graphics
-backends — **Vulkan**, **OpenGL**, and a **CPU software rasterizer** — behind
+backends — **Vulkan**, **WebGPU**, and a **CPU software rasterizer** — behind
 one interface. Switch backends by editing `settings.json`; your game code
 never changes.
 
@@ -14,9 +14,13 @@ over it (`Camera`, `Material`, `aura3d::ui`, ...).
 
 ## Why three backends
 
-- **Vulkan** — the primary desktop/Android path. MSAA, push-constant
-  per-object transforms, one batch pipeline for 2D and 3D, GPU font rendering.
-- **OpenGL** — desktop GL and WebGL2 (via Emscripten) for WASM builds.
+- **Vulkan** — the primary desktop/Android path, on Vulkan 1.3: dynamic
+  rendering, timeline semaphores, synchronization2, one bindless texture table,
+  commands recorded on every core.
+- **WebGPU** — everywhere else: Metal on macOS and iOS, the browser's own
+  WebGPU on the web, and Direct3D 12, Vulkan or OpenGL where a desktop or phone
+  cannot run the Vulkan backend. Native builds use
+  [wgpu-native](https://github.com/gfx-rs/wgpu-native), fetched by CMake.
 - **CPU (software)** — a real triangle rasterizer (perspective-correct
   interpolation, depth testing, Gouraud shading) with no GPU dependency at
   all. Useful for headless testing, low-end targets, or simply understanding
@@ -111,7 +115,7 @@ cmake --build . -j$(nproc)
 | Option | Default | Description |
 |---|---|---|
 | `AURA_ENABLE_VULKAN` | `ON` | Compile the Vulkan backend |
-| `AURA_ENABLE_OPENGL` | `ON` | Compile the OpenGL backend |
+| `AURA_ENABLE_WEBGPU` | `ON` | Compile the WebGPU backend; downloads [wgpu-native](https://github.com/gfx-rs/wgpu-native) once, except on the web |
 | `AURA_ENABLE_CPU` | `ON` | Compile the software (CPU) backend |
 | `AURA_ENABLE_UI` | `ON` | Compile AuraUI (`aura3d::ui`), the widget toolkit |
 | `AURA_BUILD_SANDBOX` | `ON` | Build the Sandbox demo app |
@@ -122,7 +126,7 @@ cmake --build . -j$(nproc)
 | `AURA_NATIVE_OPTIMIZE` | `OFF` | `-march=native`; the `linux-release` preset turns it on. Machine-local builds only |
 | `AURA_CPU_LEVEL` | empty | x86-64 level for builds you ship, e.g. `x86-64-v2` |
 | `AURA_STATIC_RUNTIME` | `OFF` | Link libstdc++ and libgcc statically (Linux, GCC) |
-| `AURA_VULKAN_DYNAMIC_LOADER` | `ON` | Linux: open libvulkan at run time, so a missing loader falls back to OpenGL or software |
+| `AURA_VULKAN_DYNAMIC_LOADER` | `ON` | Linux: open libvulkan at run time, so a missing loader falls back to another backend |
 | `AURA_WASM_ASYNCIFY` | `OFF` | Emscripten Asyncify (only if the app ever blocks synchronously) |
 | `AURA_PROFILE_FRAME` | `OFF` | Per-phase frame timing, logged periodically |
 | `AURA_ENABLE_DEBUG_MODE` | `OFF` | CPU/GPU allocation tracking + JSON benchmark report ([docs](docs/13-debug-benchmark-mode.md)); implies `AURA_PROFILE_FRAME` |
@@ -130,7 +134,7 @@ cmake --build . -j$(nproc)
 Build with only the CPU renderer (no GPU dependencies at all):
 
 ```bash
-cmake .. -DAURA_ENABLE_VULKAN=OFF -DAURA_ENABLE_OPENGL=OFF
+cmake .. -DAURA_ENABLE_VULKAN=OFF -DAURA_ENABLE_WEBGPU=OFF
 ```
 
 Windows (`cmake --preset windows-release`, needs vcpkg — see
@@ -175,10 +179,10 @@ Aura3D/
 │   ├── include/aura/    # Public API — this is what your game includes
 │   └── src/             # Implementation, including the private per-backend managers
 ├── resources/
-│   └── shaders/{opengl,vulkan}/
-├── vendor/               # stb (images/fonts), tinyobj, glad
+│   └── shaders/{common,vulkan,webgpu}/
+├── vendor/               # stb (images/fonts), tinyobj
 ├── android/              # Gradle project wrapping the CMake build
-├── cmake/                # Platform.cmake, Dependencies.cmake, Install.cmake, Assets.cmake
+├── cmake/                # Platform.cmake, Dependencies.cmake, WgpuNative.cmake, Install.cmake, Assets.cmake
 ├── scripts/               # build_android.sh, build_wasm.sh
 ├── CMakeLists.txt
 └── CMakePresets.json
@@ -186,13 +190,13 @@ Aura3D/
 
 **Design principles:**
 - **Public vs. private**: your game includes `engine/include/aura/` only.
-  Per-backend internals (`VkDeviceManager`, `GlTextureManager`, ...) are not
+  Per-backend internals (`VkDeviceManager`, `WgpuDevice`, ...) are not
   installed and stay out of your include path.
 - **Backend isolation**: each renderer lives in its own directory tree
-  (`engine/{include,src}/aura/Renderer/{Vulkan,OpenGL,Software}/`). Working on
+  (`engine/{include,src}/aura/Renderer/{Vulkan,WebGPU,Software}/`). Working on
   one backend never touches another's files.
 - **Conditional compilation**: backends are gated by `AURA_HAS_VULKAN`,
-  `AURA_HAS_OPENGL`, `AURA_HAS_CPU` defines that CMake sets from the
+  `AURA_HAS_WEBGPU`, `AURA_HAS_CPU` defines that CMake sets from the
   `AURA_ENABLE_*` options above — an app can link Aura3D built with only the
   backends it actually needs. `AURA_HAS_UI` gates the UI module the same way.
 - **Backend-agnostic subsystems**: anything built on the public `IRenderer`

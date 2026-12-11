@@ -32,7 +32,9 @@ colour target: the two moves everything above is made of.
 | [GLSL 4.60 specification](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.4.60.pdf) | the language |
 | [GL_KHR_vulkan_glsl](https://github.com/KhronosGroup/GLSL/blob/main/extensions/khr/GL_KHR_vulkan_glsl.txt) | what changes for Vulkan: `set`, `binding`, `push_constant` |
 | [glslc](https://github.com/google/shaderc/tree/main/glslc) | compiling GLSL to SPIR-V |
-| [Vulkan specification](https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html) | depth, clip space, render passes |
+| [WGSL specification](https://www.w3.org/TR/WGSL/) | the WebGPU backend's language |
+| [WebGPU Fundamentals](https://webgpufundamentals.org/) | WGSL and WebGPU, as a walkthrough; shadow maps included |
+| [Vulkan specification](https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html) | depth, clip space, rendering |
 | [Vulkan tutorial](https://docs.vulkan.org/tutorial/latest/index.html) | the same, as a walkthrough |
 | [Sascha Willems' Vulkan examples](https://github.com/SaschaWillems/Vulkan) | shadow mapping and post-processing, in Vulkan |
 

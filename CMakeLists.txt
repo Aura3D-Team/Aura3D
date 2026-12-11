@@ -12,6 +12,9 @@ project(Aura3D
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# No C++ modules here. Scanning for them costs time, and Emscripten's scanner does not see the headers of a port
+# (webgpu.h). https://cmake.org/cmake/help/latest/manual/cmake-cxxmodules.7.html#scanning-control
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 include(GNUInstallDirs)
 
@@ -25,14 +28,8 @@ option(AURA_BUILD_UIDEMO    "Build the AuraUI widget-toolkit demo"  ON)
 option(AURA_BUILD_TESTS     "Build the automated test suite"       OFF)
 
 option(AURA_ENABLE_VULKAN "Compile the Vulkan backend"            ON)
-option(AURA_ENABLE_OPENGL "Compile the OpenGL backend"            ON)
+option(AURA_ENABLE_WEBGPU "Compile the WebGPU backend (wgpu-native, or the browser's)" ON)
 option(AURA_ENABLE_CPU    "Compile the software (CPU) backend"    ON)
-
-# Default OFF rather than ON like the others: the Metal backend only exists on
-# Apple platforms, so an ON default would make every Linux/Windows/Android/WASM
-# configure fail on headers that cannot be found. cmake/Platform.cmake forces it
-# ON for APPLE (and forces it back OFF elsewhere if someone passes -D).
-option(AURA_ENABLE_METAL  "Compile the Metal backend (Apple only)" OFF)
 
 option(AURA_ENABLE_UI     "Compile the retained AuraUI toolkit"   ON)
 
@@ -51,7 +48,7 @@ set(AURA_CPU_LEVEL "" CACHE STRING "x86-64 microarchitecture level for Release b
 # floor: build in an old-glibc environment for that (ci/dist/Dockerfile).
 option(AURA_STATIC_RUNTIME "Link libstdc++ and libgcc statically (Linux, GCC)" OFF)
 # Linux: open libvulkan with dlopen() instead of linking it, so a machine without a Vulkan loader falls back to
-# OpenGL or the software renderer instead of failing to start. Ignored on every other platform.
+# another backend instead of failing to start. Ignored on every other platform.
 option(AURA_VULKAN_DYNAMIC_LOADER "Open libvulkan at run time (Linux)" ON)
 
 # Reports the CPU time drawMeshes() spends recording, averaged over 240 frames.
@@ -110,16 +107,15 @@ file(GLOB_RECURSE AURA_ENGINE_ALL_HEADERS
 
 # A game only ever touches aura3d::IRenderer (obtained from Engine or
 # RendererFactory) plus the backend-agnostic Core/Renderer/Utils API never
-# a concrete VulkanRenderer/OpenGLRenderer/MetalRenderer/CPURenderer or the
-# manager classes behind it (VkDeviceManager, GlTextureManager, MtlLayerManager,
-# ...). Those per-backend directories are therefore split into their own,
-# non-installed file set below: still compiled and still visible to IDEs, just
-# never copied by `cmake --install`.
+# a concrete VulkanRenderer/WebGpuRenderer/CPURenderer or the classes behind it
+# (VkDeviceManager, WgpuDevice, ...). Those per-backend directories are
+# therefore split into their own, non-installed file set below: still compiled
+# and still visible to IDEs, just never copied by `cmake --install`.
 #
-# Metal's exclusion carries extra weight: its headers include metal-cpp out of
-# vendor/, which is a PRIVATE include directory. Installing them would hand a
-# consumer headers it has no include path for.
-set(AURA_ENGINE_BACKEND_DIR_REGEX "/engine/include/aura/Renderer/(Vulkan|OpenGL|Metal|Software)/")
+# WebGPU's exclusion carries extra weight: its headers include webgpu.h, which is
+# a PRIVATE include directory. Installing them would hand a consumer headers it
+# has no include path for.
+set(AURA_ENGINE_BACKEND_DIR_REGEX "/engine/include/aura/Renderer/(Vulkan|WebGPU|Software)/")
 
 set(AURA_ENGINE_PUBLIC_HEADERS ${AURA_ENGINE_ALL_HEADERS})
 list(FILTER AURA_ENGINE_PUBLIC_HEADERS EXCLUDE REGEX "${AURA_ENGINE_BACKEND_DIR_REGEX}")
@@ -134,14 +130,9 @@ if(NOT AURA_ENABLE_VULKAN)
     list(FILTER AURA_ENGINE_BACKEND_HEADERS  EXCLUDE REGEX "/engine/include/aura/Renderer/Vulkan/")
 endif()
 
-if(NOT AURA_ENABLE_OPENGL)
-    list(FILTER AURA_ENGINE_PRIVATE_SOURCES  EXCLUDE REGEX "/engine/src/Renderer/OpenGL/")
-    list(FILTER AURA_ENGINE_BACKEND_HEADERS  EXCLUDE REGEX "/engine/include/aura/Renderer/OpenGL/")
-endif()
-
-if(NOT AURA_ENABLE_METAL)
-    list(FILTER AURA_ENGINE_PRIVATE_SOURCES  EXCLUDE REGEX "/engine/src/Renderer/Metal/")
-    list(FILTER AURA_ENGINE_BACKEND_HEADERS  EXCLUDE REGEX "/engine/include/aura/Renderer/Metal/")
+if(NOT AURA_ENABLE_WEBGPU)
+    list(FILTER AURA_ENGINE_PRIVATE_SOURCES  EXCLUDE REGEX "/engine/src/Renderer/WebGPU/")
+    list(FILTER AURA_ENGINE_BACKEND_HEADERS  EXCLUDE REGEX "/engine/include/aura/Renderer/WebGPU/")
 endif()
 
 if(NOT AURA_ENABLE_CPU)
@@ -197,8 +188,8 @@ target_include_directories(Aura3D
 # Ogg Vorbis decoding
 #
 # stb_vorbis is the one vendored stb library upstream ships as a .c rather than
-# a header, so it is compiled as its own translation unit the way vendor/glad's
-# loader is, instead of being pulled into a #define ..._IMPLEMENTATION TU.
+# a header, so it is compiled as its own translation unit instead of being
+# pulled into a #define ..._IMPLEMENTATION TU.
 # AudioClipLoader.cpp includes it with STB_VORBIS_HEADER_ONLY for the
 # declarations alone.
 #
@@ -283,62 +274,18 @@ if(AURA_ENABLE_VULKAN)
     target_include_directories(Aura3D PUBLIC $<BUILD_INTERFACE:${AURA_VMA_INCLUDE_DIR}>)
 endif()
 
-if(AURA_ENABLE_OPENGL)
-    target_compile_definitions(Aura3D PUBLIC AURA_HAS_OPENGL)
-
+if(AURA_ENABLE_WEBGPU)
+    target_compile_definitions(Aura3D PUBLIC AURA_HAS_WEBGPU)
     if(EMSCRIPTEN)
-        # WebGL2 == OpenGL ES 3.0: GLAD is a thin stub over the browser context.
-        target_include_directories(Aura3D PUBLIC
-            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/vendor/glad/wasm>)
-        target_compile_definitions(Aura3D PUBLIC AURA_GLES)
-        # Emscripten only exposes ES3/WebGL2 entry points (uniform blocks,
-        # glBindBufferBase, ...) when explicitly told to target WebGL2 --
-        # PUBLIC so it reaches the final link of whatever executable links
-        # Aura3D, not just this static library's own (nonexistent) link step.
-        target_link_options(Aura3D PUBLIC "-sMAX_WEBGL_VERSION=2" "-sMIN_WEBGL_VERSION=2")
-    elseif(ANDROID)
-        target_include_directories(Aura3D PUBLIC
-            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/vendor/glad/android>)
-        target_compile_definitions(Aura3D PUBLIC AURA_GLES)
-        target_link_libraries(Aura3D PUBLIC GLESv3 EGL)
+        # webgpu.h and the glue to the browser's WebGPU, which Emscripten fetches itself. A port has to be named at the
+        # final link as well, so that part is PUBLIC.
+        # https://emscripten.org/docs/compiling/Building-Projects.html#emscripten-ports
+        target_compile_options(Aura3D PRIVATE "--use-port=emdawnwebgpu")
+        target_link_options(Aura3D PUBLIC "--use-port=emdawnwebgpu")
     else()
-        # vendor/ is the include root so that <glad/glad.h> resolves.
-        target_include_directories(Aura3D PUBLIC
-            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/vendor>)
-        target_sources(Aura3D PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/glad/glad.c)
-        # Linux: the GL entry points come from the window, and wma opens libGL/libEGL with dlopen(), so nothing is
-        # linked there. libdl is for the loader inside glad.c.
-        if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            target_link_libraries(Aura3D PUBLIC OpenGL::GL)
-        else()
-            target_link_libraries(Aura3D PUBLIC ${CMAKE_DL_LIBS})
-        endif()
+        target_include_directories(Aura3D PRIVATE "${AURA_WGPU_INCLUDE_DIR}")
+        target_link_libraries(Aura3D PUBLIC wgpu_native::wgpu_native)
     endif()
-endif()
-
-if(AURA_ENABLE_METAL)
-    target_compile_definitions(Aura3D PUBLIC AURA_HAS_METAL)
-
-    # PRIVATE, unlike the OpenGL/Vulkan include dirs above: nothing in the
-    # installed public header set includes metal-cpp (the Metal backend headers
-    # are in the non-installed backend_headers file set), so a consumer never
-    # needs this on its own include path. vendor/metal-cpp is the include root so
-    # that <Metal/Metal.hpp>, <Foundation/Foundation.hpp> and
-    # <QuartzCore/QuartzCore.hpp> resolve the way Apple's own samples spell them.
-    target_include_directories(Aura3D PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/vendor/metal-cpp)
-
-    # metal-cpp is inline bindings over objc_msgSend, so the frameworks have to be
-    # linked even though this repository contains no Objective-C at all:
-    #   Metal      — MTLDevice/MTLBuffer/MTLTexture and the objc classes behind them
-    #   QuartzCore — CAMetalLayer/CAMetalDrawable
-    #   Foundation — NSString/NSError/NSAutoreleasePool
-    # PUBLIC because Aura3D is a static library: its consumers' final link is
-    # where these symbols actually have to resolve.
-    target_link_libraries(Aura3D PUBLIC
-        "-framework Metal"
-        "-framework QuartzCore"
-        "-framework Foundation")
 endif()
 
 if(AURA_ENABLE_CPU)

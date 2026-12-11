@@ -2,7 +2,7 @@
 #! by Aura3DConfig.cmake once it has resolved the caller's ABI tag. These cannot
 #! live in the shared config: one prefix holds every platform, so a single file
 #! would carry whichever build installed last -- a Linux consumer silently
-#! skipping find_dependency(OpenGL) because a wasm install came after it.
+#! skipping find_dependency(Vulkan) because a wasm install came after it.
 
 find_dependency(Threads)
 find_dependency(ink 0.6.0 CONFIG)
@@ -23,6 +23,8 @@ if(@AURA_FIND_VULKAN@)
     find_dependency(Vulkan)
 endif()
 
-if(@AURA_FIND_OPENGL@)
-    find_dependency(OpenGL)
+# Installed beside the engine's own archive, which calls into it.
+if(@AURA_FIND_WGPU@)
+    include("${CMAKE_CURRENT_LIST_DIR}/WgpuNativeTarget.cmake")
+    aura3d_wgpu_native_target("${CMAKE_CURRENT_LIST_DIR}/../../@AURA_WGPU_INSTALLED_NAME@")
 endif()

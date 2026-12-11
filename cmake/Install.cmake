@@ -34,6 +34,14 @@ write_basic_package_version_file(
     ARCH_INDEPENDENT
 )
 
+# wgpu-native goes beside the engine's archive, named by platform like it: one lib directory holds them all.
+if(AURA_FIND_WGPU)
+    cmake_path(GET AURA_WGPU_LIBRARY EXTENSION LAST_ONLY _wgpu_extension)
+    set(AURA_WGPU_INSTALLED_NAME "libwgpu_native_${AURA_PLATFORM_SUFFIX}${_wgpu_extension}")
+    install(FILES "${AURA_WGPU_LIBRARY}" DESTINATION ${CMAKE_INSTALL_LIBDIR} RENAME "${AURA_WGPU_INSTALLED_NAME}")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/WgpuNativeTarget.cmake" DESTINATION ${AURA_INSTALL_CMAKEDIR})
+endif()
+
 # This build's own find_dependency() calls, keyed by ABI tag alongside its
 # targets file -- see cmake/Aura3D-deps.cmake.in for why they cannot sit in the
 # shared config.

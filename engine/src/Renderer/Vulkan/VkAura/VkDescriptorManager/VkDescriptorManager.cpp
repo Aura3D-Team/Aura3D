@@ -12,18 +12,14 @@ VkDescriptorManager::VkDescriptorManager(VkDevice *vkDevice, u32 bindlessTexture
     : _vkDevice(vkDevice), _pool_size(pool_size)
 {
     /*
-     * Uniform-buffer sets: the transform (set 0) and light (set 2) UBOs,
-     * one pair per swapchain image, freed and reallocated on every resize --
-     * pool_size is generous headroom for that per-frame-count churn, not a
-     * texture-count budget (see the constructor's doc comment).
+     * Uniform-buffer sets: the transform (set 0) and light (set 2) sets, one
+     * pair per frame in flight, allocated once.
      *
      * Combined-image-sampler sets: exactly one persistent bindless texture
      * array, shared by VulkanRenderer's scene and batch pipelines and declared
      * with descriptorCount == bindlessTextureCapacity. This is a fixed, one-time
-     * reservation -- it does not grow with the number of textures actually
-     * created, which is the entire point of the bindless migration (a
-     * per-texture-per-image-per-pipeline scheme exhausted a 256-descriptor
-     * pool around the 42nd texture).
+     * reservation: it does not grow with the number of textures actually
+     * created, which is the entire point of the bindless table.
      */
     std::array<VkDescriptorPoolSize, 4> poolSizes = {};
 
@@ -45,17 +41,12 @@ VkDescriptorManager::VkDescriptorManager(VkDevice *vkDevice, u32 bindlessTexture
     _poolCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     _poolCreateInfo.poolSizeCount = static_cast<u32>(poolSizes.size());
     _poolCreateInfo.pPoolSizes = poolSizes.data();
-    //! +4: the persistent bindless set, plus slack above the per-image
-    //! UBO churn pool_size*2 already generously covers.
+    //! +4: the persistent bindless set, plus slack above the per-frame sets.
     _poolCreateInfo.maxSets = static_cast<u32>(_pool_size) * 2u + 4u;
-    //! FREE_DESCRIPTOR_SET: the per-image transform/light sets are freed and
-    //! reallocated on every swapchain resize (see
-    //! VulkanRenderer::_destroySwapchainResources / freeDescriptorSets()).
-    //! UPDATE_AFTER_BIND: the bindless texture-array sets are written to
-    //! (new textures bound into array elements) even while a previously
-    //! recorded, not-yet-executed command buffer still references them.
-    _poolCreateInfo.flags =
-        VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT | VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+    //! UPDATE_AFTER_BIND: a new texture is written into the bindless table even while a recorded, not yet executed
+    //! command buffer references it.
+    //! https://docs.vulkan.org/samples/latest/samples/extensions/descriptor_indexing/README.html
+    _poolCreateInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
 
     VK_RESULT_CHECK(vkCreateDescriptorPool(*_vkDevice, &_poolCreateInfo, nullptr, &_descriptorPool));
 
@@ -133,36 +124,7 @@ void VkDescriptorManager::updateDescriptorSet(VkDescriptorSet descriptorSet, u32
 }
 
 /**
- * Updates a descriptor set with combined image sampler information
- *
- * This connects a specific image and sampler to a specific binding point in a descriptor set.
- * The shader can then access this texture through the binding point.
- */
-void VkDescriptorManager::updateCombinedImageSamplerDescriptorSet(VkDescriptorSet descriptorSet, u32 binding,
-                                                                  VkImageView imageView, VkSampler sampler)
-{
-    // Configure image info
-    VkDescriptorImageInfo imageInfo = {};
-    imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    imageInfo.imageView = imageView;
-    imageInfo.sampler = sampler;
-
-    VkWriteDescriptorSet writeDescriptorSet = {};
-    writeDescriptorSet.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writeDescriptorSet.dstSet = descriptorSet;
-    writeDescriptorSet.dstBinding = binding;
-    writeDescriptorSet.dstArrayElement = 0;
-    writeDescriptorSet.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writeDescriptorSet.descriptorCount = 1;
-    writeDescriptorSet.pImageInfo = &imageInfo;
-
-    vkUpdateDescriptorSets(*_vkDevice, 1, &writeDescriptorSet, 0, nullptr);
-}
-
-/**
  * Writes one element of a bindless combined-image-sampler array binding.
- * Identical to updateCombinedImageSamplerDescriptorSet() except the write
- * targets dstArrayElement instead of always element 0.
  */
 void VkDescriptorManager::updateTextureArrayElement(VkDescriptorSet descriptorSet, u32 binding, u32 arrayElement,
                                                     VkImageView imageView, VkSampler sampler)
@@ -182,30 +144,6 @@ void VkDescriptorManager::updateTextureArrayElement(VkDescriptorSet descriptorSe
     writeDescriptorSet.pImageInfo = &imageInfo;
 
     vkUpdateDescriptorSets(*_vkDevice, 1, &writeDescriptorSet, 0, nullptr);
-}
-
-/**
- * Frees every set in @p sets back to the pool and clears the vector.
- */
-void VkDescriptorManager::freeDescriptorSets(std::vector<VkDescriptorSet> &sets)
-{
-    if (!sets.empty())
-    {
-        vkFreeDescriptorSets(*_vkDevice, _descriptorPool, static_cast<u32>(sets.size()), sets.data());
-    }
-    sets.clear();
-}
-
-/**
- * Binds a descriptor set to a command buffer
- *
- * This makes the descriptor set active for subsequent draw commands.
- * The pipeline layout must match the descriptor set layout.
- */
-void VkDescriptorManager::bindDescriptorSet(VkCommandBuffer commandBuffer, VkPipelineLayout pipelineLayout,
-                                            VkDescriptorSet descriptorSet, VkPipelineBindPoint bindPoint)
-{
-    vkCmdBindDescriptorSets(commandBuffer, bindPoint, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
 }
 
 } // namespace vk

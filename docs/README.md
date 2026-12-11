@@ -46,8 +46,8 @@ straight to whatever you need — each chapter links to the ones it builds on.
     glTF models with skinned animation, instancing and culling, compute and
     indirect draws, background asset loading, shader hot reload.
 16. **[Your Own Shaders](16-custom-pipelines.md)** — `createPipeline()` and
-    `drawPipeline()`: what a shader reads, one GLSL source for both GPU
-    backends, depth-map render targets.
+    `drawPipeline()`: what a shader reads, in GLSL for Vulkan and WGSL
+    for WebGPU, and depth-map render targets.
 17. **[Shadows and Post-Processing](17-shadows-and-post-processing.md)** — not
     in the engine; what to build them from, and where to read how.
 

@@ -16,7 +16,7 @@ std::optional<std::pair<u32, u32>> VulkanRenderer::_uploadBatch(std::span<const 
                                                                 std::span<const u32> indices)
 {
     const u32 frame = _currentFrame;
-    // Every recorded batch keeps its own slice until the frame fence completes.
+    // Every recorded batch keeps its own slice until the GPU is done with the frame.
     const VkDeviceSize vertexOffset = _batchVertexUsed[frame];
     const VkDeviceSize indexOffset = _batchIndexUsed[frame];
     const VkDeviceSize vertexEnd = vertexOffset + vertices.size_bytes();
@@ -89,7 +89,7 @@ std::optional<VkDeviceSize> VulkanRenderer::_uploadTransient(std::span<const std
 bool VulkanRenderer::_updateVertexBuffer(VertexBufferHandle handle, std::span<const gfx::Vertex3D> vertices)
 {
     //! A transfer on the frame's primary buffer, so no pass may be open.
-    const VertexBufferInfo *target = _vertexBufferOf(handle);
+    const VertexBufferInfo *target = _geometry->find(handle);
     if (!target || _recordState != RecordState::Recording || !_pipelineReady || vertices.size() > target->vertexCount)
         return false;
     const std::optional<VkDeviceSize> offset = _uploadTransient(std::as_bytes(vertices));
@@ -97,25 +97,13 @@ bool VulkanRenderer::_updateVertexBuffer(VertexBufferHandle handle, std::span<co
         return false;
     VkCommandBuffer cmd = _cmdBuffers[_currentFrame];
     //! Earlier frames' vertex reads finish before the copy overwrites them; the copy lands before this frame's.
-    const VkBufferMemoryBarrier beforeCopy{
-        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-        .srcAccessMask = 0,
-        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .buffer = target->buffer,
-        .offset = 0,
-        .size = VK_WHOLE_SIZE,
-    };
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1,
-                         &beforeCopy, 0, nullptr);
+    constexpr SyncScope kVertexReads{VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT,
+                                     VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT};
+    constexpr SyncScope kCopy{VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
+    recordMemoryBarrier(cmd, {kVertexReads.stages, VK_ACCESS_2_NONE}, kCopy);
     const VkBufferCopy region{*offset, 0, vertices.size_bytes()};
-    vkCmdCopyBuffer(cmd, _batchVertexBuffers[_currentFrame].buffer, target->buffer, 1, &region);
-    VkBufferMemoryBarrier afterCopy = beforeCopy;
-    afterCopy.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    afterCopy.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 0, nullptr, 1,
-                         &afterCopy, 0, nullptr);
+    vkCmdCopyBuffer(cmd, _batchVertexBuffers[_currentFrame].buffer, target->memory.buffer, 1, &region);
+    recordMemoryBarrier(cmd, kCopy, kVertexReads);
     return true;
 }
 
@@ -136,7 +124,7 @@ void VulkanRenderer::_destroyBatchBuffers()
             _memoryManager->destroyBuffer(_batchIndexBuffers[frame]);
 
         //! Anything a mid-frame grow orphaned is still owed a free: teardown is
-        //! past every fence, so this is the last and safest chance to take it.
+        //! past every frame, so this is the last and safest chance to take it.
         for (AllocatedBuffer &retired : _batchRetiredBuffers[frame])
             _memoryManager->destroyBuffer(retired);
 
@@ -176,7 +164,7 @@ void VulkanRenderer::drawBatch(std::span<const gfx::BatchVertex> vertices, std::
     }
     if (!_recorded.viewportSet)
     {
-        VkGraphicsPipelineManager::cmdSetViewportAndScissor(cmd, _passExtent);
+        VkGraphicsPipelineManager::cmdSetViewportAndScissor(cmd, _pass.extent);
         _recorded.viewportSet = true;
     }
 

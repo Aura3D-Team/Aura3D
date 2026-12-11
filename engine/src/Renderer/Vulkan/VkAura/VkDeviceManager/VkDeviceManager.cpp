@@ -13,6 +13,44 @@ namespace aura3d
 namespace vk
 {
 
+namespace
+{
+
+/**
+ * @brief The first thing this backend cannot do without that @p device lacks, or an empty string.
+ *
+ * Checked while devices are compared, so a capable GPU is found behind an older one, and a machine with none falls
+ * through to the next backend with a message that says why. In order:
+ *  - Vulkan 1.3, with dynamicRendering and synchronization2, which every 1.3 driver must support:
+ *    https://docs.vulkan.org/spec/latest/chapters/features.html#features-requirements
+ *  - timelineSemaphore (required since 1.2), what VkTimelineQueue is.
+ *  - The descriptor-indexing features of the bindless texture table: partiallyBound, since most slots hold no texture
+ *    yet; sampledImageUpdateAfterBind, since a new texture is written while recorded command buffers reference the
+ *    table; runtimeDescriptorArray, since its length is the device's own limit and not a constant in the SPIR-V.
+ *    https://docs.vulkan.org/samples/latest/samples/extensions/descriptor_indexing/README.html
+ */
+[[nodiscard]] std::string missingRequirement(VkPhysicalDevice device)
+{
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(device, &properties);
+    if (properties.apiVersion < VK_API_VERSION_1_3)
+        return "Vulkan 1.3";
+
+    VkPhysicalDeviceVulkan13Features vk13{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    VkPhysicalDeviceVulkan12Features vk12{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+                                          .pNext = &vk13};
+    VkPhysicalDeviceFeatures2 features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &vk12};
+    vkGetPhysicalDeviceFeatures2(device, &features);
+    if (!vk13.dynamicRendering || !vk13.synchronization2 || !vk12.timelineSemaphore)
+        return "dynamic rendering, synchronization2 or timeline semaphores";
+    if (!vk12.descriptorBindingPartiallyBound || !vk12.descriptorBindingSampledImageUpdateAfterBind ||
+        !vk12.runtimeDescriptorArray)
+        return "descriptor indexing for the bindless texture table";
+    return {};
+}
+
+} // namespace
+
 VkDeviceManager::VkDeviceManager(VkInstance *vkInstance, VkDeviceData vkDeviceData)
     : _vkInstance(vkInstance), _vkDeviceCreationData(std::move(vkDeviceData)), _deviceInfo(), _device(VK_NULL_HANDLE),
       _physicalDevice(VK_NULL_HANDLE), _physicaldeviceCount(0), _vkQueueManager(VkQueueManager())
@@ -26,6 +64,7 @@ VkDeviceManager::~VkDeviceManager()
     {
         vkDeviceWaitIdle(_device);
         vkDestroyDevice(_device, hostAllocationCallbacks());
+        loader::deviceDestroyed(_device);
         _device = VK_NULL_HANDLE;
     }
     _vkInstance = nullptr;
@@ -47,6 +86,7 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
     INK_VERBOSE << "Found " << _physicaldeviceCount << " Vulkan physical device(s).";
 
     u64 bestScore = 0;
+    std::string rejected;
     const std::string gpuPreference = aura3d::AuraSettings::get()->get(aura3d::setting::vulkanGpu);
 
     for (const VkPhysicalDevice &device : devices)
@@ -66,6 +106,13 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
         INK_VERBOSE << "Vendor ID: " << deviceProperties.vendorID;
         INK_VERBOSE << "Device ID: " << deviceProperties.deviceID;
         INK_VERBOSE << "Device Type: " << deviceProperties.deviceType;
+
+        if (const std::string missing = missingRequirement(device); !missing.empty())
+        {
+            INK_VERBOSE << "Skipped: no " << missing;
+            rejected += std::string(rejected.empty() ? "" : "; ") + deviceProperties.deviceName + " has no " + missing;
+            continue;
+        }
 
         // Scoring the device
         u64 score = 0;
@@ -110,7 +157,7 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
 
     if (_physicalDevice == VK_NULL_HANDLE)
     {
-        throw AuraException("No suitable physical device found.");
+        throw AuraException("No Vulkan device has what Aura3D needs: " + rejected);
     }
 
     INK_VERBOSE << "-------------------------------------------------------------------------------";
@@ -133,13 +180,9 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
         priority -= 0.05f;
     }
 
-    // Query actual support before requesting it: not every device (Android
-    // GPUs in particular) supports Vulkan 1.2's bufferDeviceAddress, and
-    // without validation layers to catch a bad request at vkCreateDevice,
-    // some drivers silently accept it without truly enabling the feature --
-    // VMA (told to use VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT) then
-    // asserts/aborts the first time it actually needs it. See
-    // supportsBufferDeviceAddress()'s doc comment.
+    // Optional features are asked for only where they exist: some drivers accept an unsupported request without
+    // turning the feature on, and VMA (told to use buffer device addresses) asserts the first time it needs it.
+    // See supportsBufferDeviceAddress()'s doc comment.
     VkPhysicalDeviceVulkan12Features supportedVk12Features{.sType =
                                                                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 supportedFeatures2{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
@@ -154,42 +197,19 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
                     "VulkanMemoryManager will not request it either.";
     }
 
-    // Same probe-before-request reasoning as bufferDeviceAddress above, for
-    // the descriptor-indexing features VulkanRenderer's bindless texture
-    // array (set 1) needs:
-    //   - partiallyBound: most table slots hold no texture yet, and a slot is
-    //     only ever sampled after a write, so leaving them unwritten is legal.
-    //   - sampledImageUpdateAfterBind: a newly created texture is written into
-    //     the table while command buffers recorded earlier still reference it.
-    //   - runtimeDescriptorArray: the table is declared unsized in GLSL, so its
-    //     real length comes from the layout built at runtime against the
-    //     device's own limits (see _maxBindlessTextures below) rather than a
-    //     constant baked into the shipped SPIR-V.
-    // All three are core Vulkan 1.2 -- no extension enablement -- but support
-    // is still per-device.
-    _bindlessTexturesSupported = supportedVk12Features.descriptorBindingPartiallyBound == VK_TRUE &&
-                                 supportedVk12Features.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE &&
-                                 supportedVk12Features.runtimeDescriptorArray == VK_TRUE;
-
-    // Unlike bufferDeviceAddress, there is no fallback path: VulkanRenderer's
-    // texture-binding scheme assumes a bindless array unconditionally. Fail
-    // clearly here, at device-selection time, rather than limping into a
-    // pipeline/descriptor-layout mismatch much later.
-    if (!_bindlessTexturesSupported)
-    {
-        throw AuraException("Selected physical device does not support the core Vulkan 1.2 "
-                            "descriptor-indexing features (descriptorBindingPartiallyBound, "
-                            "descriptorBindingSampledImageUpdateAfterBind, runtimeDescriptorArray) "
-                            "that VulkanRenderer's bindless texture array requires.");
-    }
-
     _maxBindlessTextures = _queryMaxBindlessTextures();
 
+    //! What missingRequirement() checked for.
+    VkPhysicalDeviceVulkan13Features enabledVk13Features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+                                                         .synchronization2 = VK_TRUE,
+                                                         .dynamicRendering = VK_TRUE};
     VkPhysicalDeviceVulkan12Features enabledVk12Features{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        .pNext = &enabledVk13Features,
         .descriptorBindingSampledImageUpdateAfterBind = VK_TRUE,
         .descriptorBindingPartiallyBound = VK_TRUE,
         .runtimeDescriptorArray = VK_TRUE,
+        .timelineSemaphore = VK_TRUE,
         //! Resolves your VUID-VkMemoryAllocateInfo-flags-03331 error -- but
         //! only when the device actually supports it (see above).
         .bufferDeviceAddress = _bufferDeviceAddressSupported ? VK_TRUE : VK_FALSE};
@@ -219,6 +239,7 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
     //! hostAllocationCallbacks() for why neither site is #ifdef'd.
     result = vkCreateDevice(_physicalDevice, &_deviceInfo, hostAllocationCallbacks(), &_device);
     VK_RESULT_CHECK(result);
+    loader::deviceCreated(*_vkInstance, _device);
 
     u32 familyIndex = _vkQueueManager.findQueueFamilyIndex(_physicalDevice, _vkDeviceCreationData.exclusiveQueueFlags);
     _vkQueueManager.setupQueue(_device, familyIndex, _vkDeviceCreationData.exclusiveQueueFlags);
@@ -274,7 +295,7 @@ u32 VkDeviceManager::_queryMaxBindlessTextures() const
 
     if (limit < kMinBindlessTextures)
     {
-        throw AuraException("Selected physical device advertises the descriptor-indexing features but "
+        throw AuraException("Selected physical device has the descriptor-indexing features but "
                             "its update-after-bind limits are too small to host the bindless texture "
                             "table VulkanRenderer requires.");
     }

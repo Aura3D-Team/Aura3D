@@ -6,7 +6,7 @@
  * never on an integer pixel boundary, since it accumulates fractional glyph
  * advances. Point-sampling that coverage throws the antialiasing away the
  * moment a glyph lands off-grid, which is always, turning a soft edge back
- * into a hard, jagged one. Vulkan, OpenGL and Metal all sample their dynamic
+ * into a hard, jagged one. Vulkan and WebGPU both sample their dynamic
  * textures linearly (see each backend's texture manager); this pins down that
  * the software rasteriser's sampler now agrees with them, rather than relying
  * on eyeballing rendered text for softness.

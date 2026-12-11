@@ -1,6 +1,6 @@
 # 6. Lighting
 
-On Vulkan, OpenGL and Metal, scenes are lit with metallic-roughness PBR, the
+On Vulkan and WebGPU, scenes are lit with metallic-roughness PBR, the
 glTF model: GGX highlights, height-correlated Smith visibility and Schlick
 Fresnel. The software rasterizer lights albedo with its directional and
 ambient lights only, Gouraud-style; `INK_FLAG_CHECK(r.caps(), RendererCaps::Pbr)`

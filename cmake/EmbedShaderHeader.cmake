@@ -1,10 +1,9 @@
 # EmbedShaderHeader.cmake — script mode (cmake -P) behind aura_embed_shaders().
 #
-#   -DKIND=glsl|spirv|msl  -DOUTPUT=<header>  "-DINPUTS=<file;...>"
-#   [-DMETALLIB=<file>]    (msl only: a precompiled library to embed too)
+#   -DKIND=spirv|wgsl  -DOUTPUT=<header>  "-DINPUTS=<file;...>"
 #
-# Symbols are the input file names with '.' -> '_': gl_batch.vert -> gl_batch_vert,
-# vk_batch.vert.spv -> vk_batch_vert (+ _len).
+# Symbols are the input file names with '.' -> '_': vk_batch.vert.spv -> vk_batch_vert
+# (+ _len), wgpu_batch.wgsl -> wgpu_batch_wgsl.
 
 cmake_minimum_required(VERSION 3.25)
 
@@ -47,33 +46,7 @@ endfunction()
 
 set(header "// Generated from resources/shaders by cmake/EmbedShaderHeader.cmake. Do not edit.\n\n#pragma once\n\n")
 
-if(KIND STREQUAL "glsl")
-    set(desktop "")
-    set(es "")
-    foreach(input IN LISTS INPUTS)
-        _aura_symbol("${input}" symbol)
-        file(READ "${input}" source)
-        string(REPLACE "\r\n" "\n" source "${source}")
-        # GL compiles at runtime, so each #include "x" is replaced by INCLUDE_DIR/x here.
-        string(REGEX MATCHALL "#include \"[^\"]+\"" includes "${source}")
-        foreach(directive IN LISTS includes)
-            string(REGEX REPLACE "#include \"([^\"]+)\"" "\\1" included "${directive}")
-            file(READ "${INCLUDE_DIR}/${included}" body)
-            string(REPLACE "${directive}" "${body}" source "${source}")
-        endforeach()
-        # One source per stage: WebGL2/GLES differs only in its preamble.
-        if(NOT source MATCHES "^#version 330 core\n")
-            message(FATAL_ERROR "${input}: must start with '#version 330 core' so the GLES variant can be derived.")
-        endif()
-        string(REGEX REPLACE "^#version 330 core\n" "#version 300 es\nprecision highp float;\n" es_source "${source}")
-        _aura_raw_string(${symbol} "${source}" aura_glsl desktop_line)
-        _aura_raw_string(${symbol} "${es_source}" aura_glsl es_line)
-        string(APPEND desktop "${desktop_line}\n")
-        string(APPEND es "${es_line}\n")
-    endforeach()
-    string(APPEND header "namespace aura3d::gl\n{\n\n#ifdef AURA_GLES\n\n${es}#else\n\n${desktop}#endif\n\n"
-                         "} // namespace aura3d::gl\n")
-elseif(KIND STREQUAL "spirv")
+if(KIND STREQUAL "spirv")
     string(APPEND header "namespace aura3d::vk\n{\n\n")
     foreach(input IN LISTS INPUTS)
         _aura_symbol("${input}" symbol)
@@ -81,27 +54,16 @@ elseif(KIND STREQUAL "spirv")
         string(APPEND header "${array}")
     endforeach()
     string(APPEND header "} // namespace aura3d::vk\n")
-elseif(KIND STREQUAL "msl")
-    # Every file goes into one library, compiled at runtime unless a metallib is embedded.
-    set(source "")
+elseif(KIND STREQUAL "wgsl")
+    string(APPEND header "namespace aura3d::webgpu\n{\n\n")
     foreach(input IN LISTS INPUTS)
-        file(READ "${input}" text)
-        string(REPLACE "\r\n" "\n" text "${text}")
-        string(APPEND source "${text}\n")
+        _aura_symbol("${input}" symbol)
+        file(READ "${input}" source)
+        string(REPLACE "\r\n" "\n" source "${source}")
+        _aura_raw_string(${symbol} "${source}" aura_wgsl line)
+        string(APPEND header "${line}\n")
     endforeach()
-    if(METALLIB)
-        set(precompiled 1)
-    else()
-        set(precompiled 0)
-    endif()
-    _aura_raw_string(mtl_library_source "${source}" aura_msl source_line)
-    string(APPEND header "#define AURA_METAL_HAS_EMBEDDED_METALLIB ${precompiled}\n\n"
-                         "namespace aura3d::mtl\n{\n\n${source_line}\n")
-    if(METALLIB)
-        _aura_byte_array(mtl_library_data "${METALLIB}" array)
-        string(APPEND header "${array}")
-    endif()
-    string(APPEND header "} // namespace aura3d::mtl\n")
+    string(APPEND header "} // namespace aura3d::webgpu\n")
 else()
     message(FATAL_ERROR "EmbedShaderHeader.cmake: unknown KIND '${KIND}'.")
 endif()

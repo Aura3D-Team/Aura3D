@@ -135,8 +135,8 @@ bool IRenderer::_acquireWindow()
         _reach = FrameReach::Window;
     if (_reach != FrameReach::Window)
         _targetValid = false;
-    //! A frame that began has a surface: Vulkan clears this once it rebuilt its own, and no other backend keeps a
-    //! surface object to rebuild, so left set it would hold needsFrame() true for good.
+    //! A frame that began has a surface: the GPU backends clear this once they rebuilt their own, and software
+    //! keeps no surface object to rebuild, so left set it would hold needsFrame() true for good.
     else if (flags)
         flags->surfaceLost = false;
     return frameBegun();
@@ -144,8 +144,8 @@ bool IRenderer::_acquireWindow()
 
 bool IRenderer::beginFrame()
 {
-    //! A frame left open by a caller that skipped endFrame() is submitted, not dropped: Vulkan's reset fence and
-    //! Metal's frame slot are released only by its submit, and the next acquire would wait on them forever.
+    //! A frame left open by a caller that skipped endFrame() is submitted, not dropped: the image it
+    //! acquired goes back to the window only by being presented.
     endFrame();
     if (windowShowable())
         _startFrame();
@@ -275,7 +275,7 @@ void IRenderer::run(move_only_function<void(const Frame &)> onFrame)
 /*
  * Everything below is backend-independent: decoding an image, pairing a
  * vertex/index buffer into a mesh and tracking materials look identical for
- * Vulkan, OpenGL and the software rasteriser. They are implemented once here on
+ * Vulkan, WebGPU and the software rasteriser. They are implemented once here on
  * top of each backend's primitives (createTextureFromPixels, createVertexBuffer,
  * bindTexture, ...) instead of being repeated three times. Backends may still
  * override any of them where they can do better.
@@ -544,10 +544,10 @@ void IRenderer::drawMeshes(std::span<const DrawItem> items)
      * value the caller set is read back here rather than being re-derived.
      *
      * Scoped as RecordScene here rather than in each backend: this body *is*
-     * the scene-recording phase for OpenGL and the software rasteriser, which
-     * both inherit it. VulkanRenderer overrides drawMeshes() and opens its own
-     * RecordScene scope around the threaded version, so the phase means the
-     * same thing on all three and is never double-counted.
+     * the scene-recording phase for the software rasteriser, which inherits it.
+     * The GPU backends override drawMeshes() and open their own RecordScene
+     * scope, so the phase means the same thing on all three and is never
+     * double-counted.
      */
     AURA_FRAME_SCOPE(FramePhase::RecordScene);
 
@@ -667,11 +667,6 @@ PipelineLimits IRenderer::pipelineLimits() const noexcept
 
 void IRenderer::drawPipeline(const PipelineDraw &)
 {
-}
-
-glm::mat4 IRenderer::clipCorrection(RenderTargetHandle) const noexcept
-{
-    return glm::mat4{1.0f};
 }
 
 gfx::LightingUBO IRenderer::lighting() const noexcept

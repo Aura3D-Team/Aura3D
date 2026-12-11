@@ -137,7 +137,7 @@ void Engine::_createDebugMode()
 void Engine::_adoptRenderer(aura3d::RendererChoice choice)
 {
     //! Started before it replaces _renderer, so a failed start never leaves a half-built renderer adopted. One that is
-    //! available but cannot start here (no GPU driver, no display for GL) hands over to the next.
+    //! available but cannot start here (no GPU driver, no display) hands over to the next.
     std::unique_ptr<aura3d::IRenderer> renderer;
     for (;;)
     {

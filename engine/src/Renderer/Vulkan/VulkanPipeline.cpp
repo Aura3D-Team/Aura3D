@@ -62,15 +62,10 @@ PipelineHandle VulkanRenderer::createPipeline(const PipelineDesc &desc)
     pipeline.buffers = desc.buffers;
     pipeline.constantBytes = desc.constantBytes;
     pipeline.input = desc.input;
-    pipeline.options.cache = _pipelineCache->handle();
-    pipeline.options.state = desc.state;
-    pipeline.options.sampleCount = _msaaSamples;
-    if (desc.input == VertexInput::Mesh)
-    {
-        pipeline.bindings = {VkVertexBufferManager::getBindingDescription()};
-        pipeline.attributes = VkVertexBufferManager::getAttributeDescriptions();
-        pipeline.attributeCount = VkVertexBufferManager::getAttributeDescriptionCount();
-    }
+    PipelineOptions options{};
+    options.cache = _pipelineCache->handle();
+    options.state = desc.state;
+    const bool mesh = desc.input == VertexInput::Mesh;
     try
     {
         pipeline.manager = std::make_unique<VkGraphicsPipelineManager>(
@@ -102,7 +97,10 @@ PipelineHandle VulkanRenderer::createPipeline(const PipelineDesc &desc)
         }
         if (desc.constantBytes > 0)
             manager.setPushConstantRange(kStages, 0, desc.constantBytes);
-        _buildCustomPipeline(pipeline);
+        manager.describe(mesh ? std::vector{meshVertexBinding()} : std::vector<VkVertexInputBindingDescription>{},
+                         meshVertexAttributes(), mesh ? MAX_ATTRIBUTE_DESCRIPTION_3D : 0, options);
+        for (const PassFormats &pass : _passes)
+            manager.addPass(pass);
     }
     catch (const std::exception &error)
     {
@@ -111,14 +109,6 @@ PipelineHandle VulkanRenderer::createPipeline(const PipelineDesc &desc)
     }
     _customPipelines.push_back(std::move(pipeline));
     return PipelineHandle{static_cast<u32>(_customPipelines.size())};
-}
-
-void VulkanRenderer::_buildCustomPipeline(CustomPipeline &pipeline)
-{
-    pipeline.manager->createPipeline(*_vkRenderPassManager->getRenderPass(), *_vkSwapChainManager->getExtent2D(),
-                                     pipeline.bindings, pipeline.attributes, pipeline.attributeCount, pipeline.options);
-    for (const TargetPass &target : _targetPasses)
-        pipeline.manager->addVariant(target.pass, target.colour == VK_FORMAT_UNDEFINED ? 0u : 1u);
 }
 
 PipelineLimits VulkanRenderer::pipelineLimits() const noexcept
@@ -263,8 +253,8 @@ void VulkanRenderer::drawPipeline(const PipelineDraw &draw)
     if (pipeline.input == VertexInput::Mesh)
     {
         record = getMesh(draw.mesh);
-        vertices = record ? _vertexBufferOf(record->vertexBuffer) : nullptr;
-        indices = record ? _indexBufferOf(record->indexBuffer) : nullptr;
+        vertices = record ? _geometry->find(record->vertexBuffer) : nullptr;
+        indices = record ? _geometry->find(record->indexBuffer) : nullptr;
         if (!vertices || !indices)
             return;
     }
@@ -285,7 +275,7 @@ void VulkanRenderer::drawPipeline(const PipelineDraw &draw)
     }
     if (!_recorded.viewportSet)
     {
-        VkGraphicsPipelineManager::cmdSetViewportAndScissor(cmd, _passExtent);
+        VkGraphicsPipelineManager::cmdSetViewportAndScissor(cmd, _pass.extent);
         _recorded.viewportSet = true;
     }
     if (pipeline.textures > 0)
@@ -306,16 +296,16 @@ void VulkanRenderer::drawPipeline(const PipelineDraw &draw)
         vkCmdDraw(cmd, draw.vertexCount, draw.instanceCount, 0, 0);
         return;
     }
-    if (_recorded.vertexBuffer != vertices->buffer)
+    if (_recorded.vertexBuffer != vertices->memory.buffer)
     {
         constexpr VkDeviceSize kOrigin = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &vertices->buffer, &kOrigin);
-        _recorded.vertexBuffer = vertices->buffer;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &vertices->memory.buffer, &kOrigin);
+        _recorded.vertexBuffer = vertices->memory.buffer;
     }
-    if (_recorded.indexBuffer != indices->buffer || _recorded.indexType != indices->indexType)
+    if (_recorded.indexBuffer != indices->memory.buffer || _recorded.indexType != indices->indexType)
     {
-        vkCmdBindIndexBuffer(cmd, indices->buffer, 0, indices->indexType);
-        _recorded.indexBuffer = indices->buffer;
+        vkCmdBindIndexBuffer(cmd, indices->memory.buffer, 0, indices->indexType);
+        _recorded.indexBuffer = indices->memory.buffer;
         _recorded.indexType = indices->indexType;
     }
     vkCmdDrawIndexed(cmd, record->indexCount, draw.instanceCount, 0, 0, 0);

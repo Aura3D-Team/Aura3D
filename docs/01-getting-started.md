@@ -7,10 +7,13 @@ the smallest possible Aura3D program.
 
 - CMake 4.3.3+, Ninja
 - A C++23 compiler (GCC 15 / Clang 22+)
-- Vulkan SDK (for the Vulkan backend), an OpenGL driver (for the OpenGL
-  backend) — both are optional; see below. The Vulkan backend compiles its
-  shaders during the build, so its `glslc` (or `glslangValidator`) must be
-  found; the Android NDK's own is picked up automatically
+- Vulkan SDK, for the Vulkan backend, which compiles its shaders during the
+  build, so its `glslc` (or `glslangValidator`) must be found; the Android
+  NDK's own is picked up automatically. Optional: `-DAURA_ENABLE_VULKAN=OFF`
+- A network connection for the first configure, which downloads
+  [wgpu-native](https://github.com/gfx-rs/wgpu-native), the WebGPU backend's
+  implementation. Optional too: `-DAURA_ENABLE_WEBGPU=OFF`, or
+  [bring your own copy](10-platform-builds.md#wgpu-native)
 - `libink` and `libwma` built and installed (Aura3D depends on both; see
   their own READMEs)
 
@@ -61,7 +64,7 @@ Open `apps/Sandbox/settings.json` and change:
 "renderer": { "api": "vulkan" }
 ```
 
-to `"opengl"` or `"software"`, then rerun — same scene, same code, different
+to `"webgpu"` or `"software"`, then rerun — same scene, same code, different
 graphics API. This is the core of how Aura3D is meant to be used: your game
 logic is written once against `IRenderer` and never knows which backend is
 actually active.

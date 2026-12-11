@@ -2,6 +2,38 @@
 
 All notable changes to Aura3D are documented in this file.
 
+## [Unreleased]
+
+WebGPU replaces the OpenGL and Metal backends, and the Vulkan backend moves to Vulkan 1.3.
+
+### Added
+
+- WebGPU backend (`RendererChoice::WEBGPU`, `"renderer": { "api": "webgpu" }`): Metal on macOS and iOS, the browser's WebGPU on the web, and Direct3D 12, Vulkan or OpenGL elsewhere. It has PBR, instancing, render targets, depth maps, compute and indirect draws, custom pipelines, 4x MSAA and GPU timing. Native builds download [wgpu-native](https://github.com/gfx-rs/wgpu-native), pinned by hash; see docs/10.
+- `AURA_ENABLE_WEBGPU` and `AURA_HAS_WEBGPU`.
+- `PipelineDesc::vertexWgsl`, `fragmentWgsl` and `depthTextures`, and `ComputeDesc::wgsl`.
+- Android builds carry WebGPU too, for phones older than Vulkan 1.3.
+
+### Changed
+
+- **Breaking:** the Vulkan backend needs Vulkan 1.3 with timeline semaphores and descriptor indexing. A GPU without them is passed over with a message, and the engine goes on to WebGPU.
+- Vulkan: dynamic rendering replaces render passes and framebuffers, so a resize rebuilds images and no pipeline.
+- Vulkan: one timeline semaphore replaces the fences of frames, uploads and deferred deletion. Binary semaphores are kept only for the swapchain, one per image.
+- Vulkan: synchronization2 barriers, and uploads submitted together with the frame that uses them.
+- **Breaking:** a web page has to request a WebGPU device and set `Module.preinitializedWebGPUDevice` before it loads the module. `index.html` does.
+- On the web `readPixels()` and `readBuffer()` return false.
+- `renderer.api` falls back in the order Vulkan, WebGPU, software. `"opengl"` and `"metal"` log a warning and pick the default.
+
+### Removed
+
+- **Breaking:** the OpenGL and Metal backends, `RendererChoice::OPENGL` and `METAL`, `AURA_ENABLE_OPENGL` and `AURA_ENABLE_METAL`, and the GLSL and MSL fields of `PipelineDesc` and `ComputeDesc`. Give WebGPU the same shader in WGSL; docs/16 lists the bindings.
+- **Breaking:** `IRenderer::clipCorrection()`. Render targets have the same orientation on every backend, so drop the factor.
+- `vendor/glad`, `vendor/KHR` and `vendor/metal-cpp`.
+
+### Fixed
+
+- `benchmark_runtime`'s checks wait for a window that is not ready for a frame, instead of skipping it.
+- The tests link with `AURA_ENABLE_CPU=OFF`.
+
 ## [0.12.0]
 
 Needs libwma 0.12.0.

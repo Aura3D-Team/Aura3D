@@ -15,7 +15,7 @@
 namespace aura3d
 {
 
-/// One indexed draw's arguments, laid out as Vulkan, OpenGL and Metal all read them from a buffer.
+/// One indexed draw's arguments, laid out as both GPU backends read them from a buffer.
 struct DrawIndexedIndirect
 {
     u32 indexCount = 0;
@@ -48,8 +48,8 @@ struct ComputeInvocation
  *        up to 128 bytes of constants:
  *
  *   - Vulkan: @c spirv, buffers at set 0 bindings 0.., constants as push constants.
- *   - OpenGL 4.3: @c glsl, buffers at SSBO bindings 0.., constants in a std140 uniform block at binding 3.
- *   - Metal: @c msl's @c mslEntry, buffers at [[buffer(0..)]], constants at [[buffer(buffers)]].
+ *   - WebGPU: @c wgsl's @c wgslEntry, buffers as `var<storage, read_write>` at group 0 bindings 0.., constants as a
+ *     `var<uniform>` at group 1 binding 0.
  *   - Software: @c cpu, once per workgroup, the groups spread over the job system, so like a GPU kernel it must
  *     use atomics (std::atomic_ref) where groups share a value.
  *
@@ -59,10 +59,8 @@ struct ComputeDesc
 {
     u32 buffers = 1;
     std::span<const std::byte> spirv;
-    std::string glsl;
-    std::string msl;
-    std::string mslEntry = "main0";
-    glm::uvec3 mslThreadsPerGroup{64, 1, 1}; //! Metal takes the workgroup size at dispatch, not from the kernel.
+    std::string wgsl;
+    std::string wgslEntry = "main";
     std::function<void(const ComputeInvocation &)> cpu;
 };
 

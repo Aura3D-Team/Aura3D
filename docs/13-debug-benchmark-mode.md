@@ -44,10 +44,10 @@ No recompilation and no config edit: the environment variables below override
 | Source | What it counts | Backends |
 |---|---|---|
 | `aura3d::AllocationTracker` | Every `new`/`delete` in the process: live bytes, peak, counts, and a power-of-two size histogram | all |
-| `aura3d::FrameProfiler` | Per-phase CPU wall time, per frame | all (Vulkan, OpenGL, software) |
+| `aura3d::FrameProfiler` | Per-phase CPU wall time, per frame | all (Vulkan, WebGPU, software) |
 | `vk::VkDeviceMemoryCounters` | Real VRAM, hooked at VMA's device-memory callbacks | Vulkan |
 | `vk::VkCountingAllocator` | The driver's *host* bookkeeping, via `VkAllocationCallbacks` | Vulkan |
-| `IRenderer::gpuTiming()` | GPU wall time per frame: a `VkQueryPool`, `GL_TIME_ELAPSED` queries, or `MTLCommandBuffer` GPU start/end. Compiled only with `AURA_PROFILE_FRAME`, which debug mode implies | Vulkan, OpenGL, Metal |
+| `IRenderer::gpuTiming()` | GPU wall time per frame, from [timestamp queries](https://docs.vulkan.org/samples/latest/samples/api/timestamp_queries/README.html). Compiled only with `AURA_PROFILE_FRAME`, which debug mode implies | Vulkan, WebGPU |
 
 Two of those distinctions matter more than they look:
 
@@ -69,18 +69,18 @@ shows the reverse. You cannot tell those apart from either number alone.
 
 The eight phases come from `aura3d::FramePhase`, and each backend fills in the
 ones it has. A phase reported as `0.0` means *this backend has no such step* —
-OpenGL has no fence to wait on — not that the step was free.
+the software rasterizer has no GPU to wait for — not that the step was free.
 
-| Phase | Vulkan | OpenGL | Software |
+| Phase | Vulkan | WebGPU | Software |
 |---|---|---|---|
-| `WaitFence` | fence wait | — | — |
-| `Acquire` | `vkAcquireNextImageKHR` | — | — |
-| `BeginPass` | begin buffer + render pass | clear + uniform upload | framebuffer clear |
+| `WaitFence` | timeline semaphore wait | `wgpuDevicePoll` (not in a browser) | — |
+| `Acquire` | `vkAcquireNextImageKHR` | `wgpuSurfaceGetCurrentTexture` | — |
+| `BeginPass` | begin buffer + dynamic rendering | begin render pass | framebuffer clear |
 | `RecordScene` | threaded `drawMeshes()` | `drawMeshes()` | `drawMeshes()` |
 | `RecordOverlay` | 2D batch | 2D batch | 2D batch |
-| `EndPass` | replay secondaries, end pass | `glFlush` + unbind | **rasterise the whole queue** |
-| `Submit` | `vkQueueSubmit` | — | — |
-| `Present` | `vkQueuePresentKHR` | `SDL_GL_SwapWindow` | blit to the window |
+| `EndPass` | replay secondaries, end pass | end pass | **rasterise the whole queue** |
+| `Submit` | `vkQueueSubmit2` | `wgpuQueueSubmit` | — |
+| `Present` | `vkQueuePresentKHR` | `wgpuSurfacePresent` | blit to the window |
 | `unscoped` | everything outside any scope: the event pump, your game logic, a frame limiter's sleep |
 
 `unscoped` is routinely the largest entry, and that is the point of reporting it
@@ -181,7 +181,7 @@ because nothing was allocated.
 ### `gpu`
 
 `"available": false` with a `reason` is the honest answer from the software
-rasteriser, which has no device. Vulkan, OpenGL and Metal report:
+rasteriser, which has no device. Vulkan and WebGPU report:
 
 - `gpu.timing.frame_ms` — the GPU's own frame time distribution. It trails the
   CPU by the number of frames in flight, because reading a query for the frame
@@ -361,18 +361,18 @@ Two things make that reliable:
 ## Platform notes
 
 - **Linux (native)** — everything: CPU allocation tracking, `FrameProfiler` on
-  all three backends, GPU time on Vulkan and OpenGL, Vulkan device/host memory.
+  all three backends, GPU time on Vulkan and WebGPU, Vulkan device/host memory.
 - **Windows** — same as Linux.
 - **WebAssembly (Emscripten)** — CPU allocation tracking and `FrameProfiler`
-  work on the WebGL backend. GPU time needs the browser to expose
-  `EXT_disjoint_timer_query_webgl2`, which most withhold; GPU memory is never
-  reported. Wall-clock precision depends on the
+  work. GPU time needs the browser to offer the
+  [`timestamp-query`](https://developer.mozilla.org/en-US/docs/Web/API/GPUSupportedFeatures#timestamp-query)
+  feature, which `index.html` asks for; GPU memory is never reported. Wall-clock precision depends on the
   browser: `performance.now()` is deliberately coarsened against timing attacks,
   so treat sub-millisecond phase numbers there as indicative rather than exact.
 - **Android** — CPU tracking and `FrameProfiler` on whichever backend is
   active; the full Vulkan section when `AURA_ENABLE_VULKAN` is on and the
   device's graphics queue family reports non-zero `timestampValidBits`.
-- **Apple (Metal)** — CPU tracking, `FrameProfiler` and GPU time; the Metal
+- **Apple** — CPU tracking, `FrameProfiler` and GPU time; the WebGPU
   backend does not implement `IGpuDebugSource`, so no GPU memory.
 
 ---

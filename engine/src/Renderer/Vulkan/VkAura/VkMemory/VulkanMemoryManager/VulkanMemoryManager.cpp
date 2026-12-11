@@ -178,19 +178,18 @@ AllocatedBuffer VulkanMemoryManager::createBuffer(VkDeviceSize size, VkBufferUsa
     return result;
 }
 
-AllocatedBuffer VulkanMemoryManager::createUploadBuffer(VkDeviceSize size, VkSharingMode sharingMode)
+AllocatedBuffer VulkanMemoryManager::createUploadBuffer(VkDeviceSize size)
 {
-    return createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, sharingMode, VMA_MEMORY_USAGE_AUTO,
+    return createBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, VMA_MEMORY_USAGE_AUTO,
                         uploadAllocationFlags(_config.persistentlyMapUploadBuffers));
 }
 
-AllocatedBuffer VulkanMemoryManager::createDeviceLocalBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
-                                                             VkSharingMode sharingMode)
+AllocatedBuffer VulkanMemoryManager::createDeviceLocalBuffer(VkDeviceSize size, VkBufferUsageFlags usage)
 {
     const VmaMemoryUsage memoryUsage =
         _config.preferDeviceMemory ? VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE : VMA_MEMORY_USAGE_AUTO;
 
-    return createBuffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, sharingMode, memoryUsage, 0);
+    return createBuffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, memoryUsage, 0);
 }
 
 void VulkanMemoryManager::destroyBuffer(AllocatedBuffer &buffer)
@@ -206,8 +205,13 @@ AllocatedImage VulkanMemoryManager::createImage(const VkImageCreateInfo &imageIn
 {
     AllocatedImage result;
 
+    //! An attachment that never leaves its pass needs no memory on a tiler. Preferred, not required: desktop GPUs have
+    //! no such heap. https://docs.vulkan.org/guide/latest/memory_allocation.html#memory-allocation-transient
     const VmaAllocationCreateInfo allocInfo{
         .usage = memoryUsage,
+        .preferredFlags = (imageInfo.usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) != 0
+                              ? static_cast<VkMemoryPropertyFlags>(VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT)
+                              : 0u,
     };
 
     VK_RESULT_CHECK(vmaCreateImage(_allocator, &imageInfo, &allocInfo, &result.image, &result.allocation, nullptr));

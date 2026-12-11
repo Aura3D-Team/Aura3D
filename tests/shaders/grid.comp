@@ -1,8 +1,7 @@
 #version 450
 
 // benchmark_runtime's compute check: every even cell of a grid becomes an instance, counted into the draw's
-// arguments with an atomic, so the GPU decides how many drawMeshInstancedIndirect() draws. Compiled for Vulkan
-// (glslc defines VULKAN) and read as GLSL 4.3 for OpenGL, its first line swapped.
+// arguments with an atomic, so the GPU decides how many drawMeshInstancedIndirect() draws.
 layout(local_size_x = 64) in;
 
 struct Instance {
@@ -18,15 +17,9 @@ struct DrawArgs {
     uint firstInstance;
 };
 
-#ifdef VULKAN
 layout(std430, set = 0, binding = 0) buffer Instances { Instance instances[]; };
 layout(std430, set = 0, binding = 1) buffer Args { DrawArgs args; };
 layout(push_constant) uniform Constants { uint count; uint columns; float spacing; float scale; } constants;
-#else
-layout(std430, binding = 0) buffer Instances { Instance instances[]; };
-layout(std430, binding = 1) buffer Args { DrawArgs args; };
-layout(std140, binding = 3) uniform Constants { uint count; uint columns; float spacing; float scale; } constants;
-#endif
 
 void main()
 {
