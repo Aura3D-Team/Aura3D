@@ -10,6 +10,7 @@
 
 #include <glm/glm.hpp>
 
+#include "aura/Renderer/Shader.h"
 #include "aura/aura.h"
 
 namespace aura3d
@@ -43,24 +44,24 @@ struct ComputeInvocation
     std::span<const std::byte> constants;          //! The dispatch's constants.
 };
 
+/// Bytes of constants a dispatch can carry.
+inline constexpr usize kComputeConstantBytes = 128;
+
 /**
- * @brief A compute kernel in each backend's language. Each reads its storage buffers at bindings 0..buffers-1 and
- *        up to 128 bytes of constants:
+ * @brief A compute kernel: one WGSL shader for both GPU backends (see Shader), and a C++ function for the software one.
  *
- *   - Vulkan: @c spirv, buffers at set 0 bindings 0.., constants as push constants.
- *   - WebGPU: @c wgsl's @c wgslEntry, buffers as `var<storage, read_write>` at group 0 bindings 0.., constants as a
- *     `var<uniform>` at group 1 binding 0.
- *   - Software: @c cpu, once per workgroup, the groups spread over the job system, so like a GPU kernel it must
- *     use atomics (std::atomic_ref) where groups share a value.
+ *   - @c shader: the storage buffers as `var<storage, read_write>` at group 0 bindings 0..buffers-1, the constants as a
+ *     `var<uniform>` of up to kComputeConstantBytes at group 1 binding 0.
+ *   - @c cpu: called once per workgroup, the groups spread over the job system, so like a GPU kernel it must use
+ *     atomics (std::atomic_ref) where groups share a value.
  *
- * Workgroup sizes are the shaders' own; the C++ kernel loops over its group's items itself.
+ * Workgroup sizes are the shader's own; the C++ kernel loops over its group's items itself.
  */
 struct ComputeDesc
 {
     u32 buffers = 1;
-    std::span<const std::byte> spirv;
-    std::string wgsl;
-    std::string wgslEntry = "main";
+    Shader shader;
+    std::string entry = "main";
     std::function<void(const ComputeInvocation &)> cpu;
 };
 

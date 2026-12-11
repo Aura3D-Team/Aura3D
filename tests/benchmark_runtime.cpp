@@ -1,3 +1,4 @@
+#include "BenchmarkShaders.h"
 #include "GoldenScene.h"
 #include "RuntimeAudioDevice.h"
 #include "aura/Core/Camera/Camera.h"
@@ -401,7 +402,7 @@ int main(int argc, char **argv)
         }
         if (argc > 2 && std::string_view(argv[2]) == "pipeline")
         {
-            //! tests/shaders/*: your own shaders through createPipeline(). Constants, a texture and a uniform buffer
+            //! tests/shaders/*.wgsl: your own shaders through createPipeline(). Constants, a texture and a uniform buffer
             //! land in separate channels; a clockwise triangle is culled; a render target is read back by a
             //! vertex-less pass; and a depth target is sampled like a shadow map.
             if (!INK_FLAG_CHECK(renderer.caps(), RendererCaps::CustomPipelines))
@@ -410,24 +411,9 @@ int main(int argc, char **argv)
                             RendererChoiceToString(renderer.getBackendType()));
                 return 0;
             }
-            const auto make = [&](const char *vert, const char *frag, PipelineDesc desc)
+            const auto make = [&](const Shader &shader, PipelineDesc desc)
             {
-                const std::filesystem::path spirvDir = AURA_TEST_SPIRV_DIR, sourceDir = AURA_TEST_SHADER_DIR;
-                const auto vertexSpirv = readFileBytes(spirvDir / (std::string(vert) + ".spv"));
-                const auto fragmentSpirv = readFileBytes(spirvDir / (std::string(frag) + ".spv"));
-                const auto wgsl = [&](const char *name)
-                {
-                    const auto source = readFileBytes(sourceDir / (std::string(name) + ".wgsl"));
-                    return source ? std::string(reinterpret_cast<const char *>(source->data()), source->size())
-                                  : std::string{};
-                };
-                if (vertexSpirv && fragmentSpirv)
-                {
-                    desc.vertexSpirv = *vertexSpirv;
-                    desc.fragmentSpirv = *fragmentSpirv;
-                }
-                desc.vertexWgsl = wgsl(vert);
-                desc.fragmentWgsl = wgsl(frag);
+                desc.vertex = desc.fragment = shader;
                 return renderer.createPipeline(desc);
             };
             struct Constants
@@ -436,18 +422,17 @@ int main(int argc, char **argv)
                 glm::vec4 tint;
             };
             constexpr PipelineState kSolid = PipelineState::DepthTest | PipelineState::DepthWrite;
-            const PipelineHandle lit = make("pipeline.vert", "pipeline.frag",
+            const PipelineHandle lit = make(test_shaders::pipeline,
                                             {.state = kSolid, .textures = 1, .buffers = 1, .constantBytes = 80});
-            const PipelineHandle culling = make(
-                "pipeline.vert", "pipeline.frag",
+            const PipelineHandle culling = make(test_shaders::pipeline,
                 {.state = kSolid | PipelineState::CullBackFaces, .textures = 1, .buffers = 1, .constantBytes = 80});
             const PipelineHandle depthOnly =
-                make("pipeline.vert", "depth.frag", {.state = kSolid, .constantBytes = 80});
+                make(test_shaders::depth, {.state = kSolid, .constantBytes = 80});
             const PipelineHandle shade =
-                make("pipeline.vert", "shade.frag",
+                make(test_shaders::shade,
                      {.state = kSolid, .textures = 1, .depthTextures = 1, .constantBytes = 80});
             const PipelineHandle invert =
-                make("fullscreen.vert", "invert.frag",
+                make(test_shaders::invert,
                      {.state = PipelineState::None, .input = VertexInput::None, .textures = 1});
             if (!isValidHandle(lit) || !isValidHandle(culling) || !isValidHandle(depthOnly) || !isValidHandle(shade) ||
                 !isValidHandle(invert))
@@ -624,7 +609,7 @@ int main(int argc, char **argv)
             if (manyOk)
             {
                 const PipelineHandle many =
-                    make("pipeline.vert", "many.frag",
+                    make(test_shaders::many,
                          {.state = kSolid, .textures = kManyTextures, .buffers = kManyBuffers, .constantBytes = 80});
                 std::vector<TextureHandle> manyTextures;
                 std::vector<BufferHandle> manyBuffers;
@@ -661,7 +646,7 @@ int main(int argc, char **argv)
                 manyOk = !sums.empty() && near(at(sums, 32, 32, 0), 55, 2) && near(at(sums, 32, 32, 1), 107, 2);
             }
             const bool refusedOk = !isValidHandle(
-                make("pipeline.vert", "pipeline.frag", {.state = kSolid, .textures = limits.textures + 1}));
+                make(test_shaders::pipeline, {.state = kSolid, .textures = limits.textures + 1}));
             const bool ok = gradientOk && cullOk && shadowOk && invertOk && builtinOk && manyOk && refusedOk;
             std::printf("PIPELINE backend=%s gradient=%s cull=%s depth=%s vertexless=%s builtin_depth=%s many=%s "
                         "refused=%s limits=%u,%u,%u,%zu %s\n",
@@ -681,7 +666,7 @@ int main(int argc, char **argv)
         }
         if (argc > 2 && std::string_view(argv[2]) == "compute")
         {
-            //! tests/shaders/grid.comp* fills instances and the draw's count on the GPU; one indirect draw shows them.
+            //! tests/shaders/grid.wgsl fills instances and the draw's count on the GPU; one indirect draw shows them.
             if (!INK_FLAG_CHECK(renderer.caps(), RendererCaps::Compute))
             {
                 std::printf("COMPUTE backend=%s skipped (no compute)\n",
@@ -696,13 +681,7 @@ int main(int argc, char **argv)
                 f32 scale;
             };
             const Constants constants{16, 4, 0.5f, 0.15f};
-            const auto spirv = readFileBytes(std::filesystem::path(AURA_TEST_SPIRV_DIR) / "grid.comp.spv");
-            const auto wgsl = readFileBytes(std::filesystem::path(AURA_TEST_SHADER_DIR) / "grid.comp.wgsl");
-            ComputeDesc desc{.buffers = 2};
-            if (spirv)
-                desc.spirv = *spirv;
-            if (wgsl)
-                desc.wgsl.assign(reinterpret_cast<const char *>(wgsl->data()), wgsl->size());
+            ComputeDesc desc{.buffers = 2, .shader = test_shaders::grid};
             desc.cpu = [](const ComputeInvocation &invocation)
             {
                 Constants c{};
@@ -1168,21 +1147,21 @@ int main(int argc, char **argv)
                     continue;
                 for (u32 batch = 0; batch < 4; ++batch)
                 {
-                    renderer.updateCoverageTextureRegion(coverage, 1, 1, 3, 1, patch.data());
+                    renderer.updateTextureRegion(coverage, 1, 1, 3, 1, patch.data());
                     renderer.updateTextureRegion(rgba, 0, 0, 1, 1, magenta.data());
-                    renderer.updateCoverageTextureRegion(large, 0, 0, 2048, 2048, full.data());
+                    renderer.updateTextureRegion(large, 0, 0, 2048, 2048, full.data());
                 }
                 // 4 MiB minus three bytes, then a one-byte copy whose alignment
                 // padding must rotate the staging slot instead of exceeding it.
-                renderer.updateCoverageTextureRegion(large, 0, 0, 2048, 2047, full.data());
-                renderer.updateCoverageTextureRegion(large, 0, 2047, 2045, 1, edge.data());
-                renderer.updateCoverageTextureRegion(coverage, 3, 1, 1, 1, &patch[2]);
+                renderer.updateTextureRegion(large, 0, 0, 2048, 2047, full.data());
+                renderer.updateTextureRegion(large, 0, 2047, 2045, 1, edge.data());
+                renderer.updateTextureRegion(coverage, 3, 1, 1, 1, &patch[2]);
                 renderer.updateTextureRegion(rgba, 0, 0, 1, 1, magenta.data());
                 if (std::getenv("AURA_BENCH_INVALID_REGIONS"))
                 {
-                    renderer.updateCoverageTextureRegion(coverage, UINT32_MAX, 0, 1, 1, patch.data());
-                    renderer.updateCoverageTextureRegion(coverage, 1, 0, UINT32_MAX, 1, patch.data());
-                    renderer.updateCoverageTextureRegion(coverage, 0, 0, 7, UINT32_MAX, patch.data());
+                    renderer.updateTextureRegion(coverage, UINT32_MAX, 0, 1, 1, patch.data());
+                    renderer.updateTextureRegion(coverage, 1, 0, UINT32_MAX, 1, patch.data());
+                    renderer.updateTextureRegion(coverage, 0, 0, 7, UINT32_MAX, patch.data());
                 }
                 window.draw(
                     [&]
@@ -1283,7 +1262,7 @@ int main(int argc, char **argv)
             std::vector<u8> coverage(usize{kAtlasWidth} * kAtlasHeight);
             for (usize i = 0; i < coverage.size(); ++i)
                 coverage[i] = static_cast<u8>((i * 2654435761u) >> 24);
-            renderer.updateCoverageTextureRegion(atlas, 0, 0, kAtlasWidth, kAtlasHeight, coverage.data());
+            renderer.updateTextureRegion(atlas, 0, 0, kAtlasWidth, kAtlasHeight, coverage.data());
 
             std::vector<gfx::BatchVertex> ui, text;
             std::vector<u32> uiIndices, textIndices;

@@ -110,10 +110,10 @@ VkCommandPool VkCommandManager::getThreadCommandPool()
     return pools.upload;
 }
 
-VkFixedArray<VkCommandBuffer> VkCommandManager::createCommandBuffer()
+std::vector<VkCommandBuffer> VkCommandManager::createCommandBuffer()
 {
     ThreadPools &pools = _threadPools();
-    VkFixedArray<VkCommandBuffer> commandBuffers(GetMaxFramesInFlight(), VK_NULL_HANDLE);
+    std::vector<VkCommandBuffer> commandBuffers(GetMaxFramesInFlight(), VK_NULL_HANDLE);
 
     /*
      * One allocation per frame, each from that frame's own pool, rather than

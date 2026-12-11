@@ -1,12 +1,12 @@
 #include "aura/Renderer/Vulkan/VkAura/VkDeviceManager/VkDeviceManager.h"
 
 #include <algorithm>
-#include <limits>
 #include <set>
 
 #include "aura/Core/AuraException/AuraException.h"
 #include "aura/Core/AuraSettings/AuraSettings.h"
 #include "aura/Renderer/Vulkan/VkAura/VkDebugMode/VkCountingAllocator.h"
+#include "aura/Renderer/Vulkan/VkAura/VkDescriptors/VkDescriptors.h"
 
 namespace aura3d
 {
@@ -24,9 +24,10 @@ namespace
  *  - Vulkan 1.3, with dynamicRendering and synchronization2, which every 1.3 driver must support:
  *    https://docs.vulkan.org/spec/latest/chapters/features.html#features-requirements
  *  - timelineSemaphore (required since 1.2), what VkTimelineQueue is.
- *  - The descriptor-indexing features of the bindless texture table: partiallyBound, since most slots hold no texture
- *    yet; sampledImageUpdateAfterBind, since a new texture is written while recorded command buffers reference the
- *    table; runtimeDescriptorArray, since its length is the device's own limit and not a constant in the SPIR-V.
+ *  - What VkBindlessTable is made of: partiallyBound, since most slots hold no texture yet;
+ *    sampledImageUpdateAfterBind, since a new texture is written while recorded command buffers reference the table;
+ *    shaderSampledImageArrayDynamicIndexing, since a draw's index comes from its push constants; and room for the
+ *    table, of which the specification promises a hundred times as much wherever it promises the features.
  *    https://docs.vulkan.org/samples/latest/samples/extensions/descriptor_indexing/README.html
  */
 [[nodiscard]] std::string missingRequirement(VkPhysicalDevice device)
@@ -44,8 +45,20 @@ namespace
     if (!vk13.dynamicRendering || !vk13.synchronization2 || !vk12.timelineSemaphore)
         return "dynamic rendering, synchronization2 or timeline semaphores";
     if (!vk12.descriptorBindingPartiallyBound || !vk12.descriptorBindingSampledImageUpdateAfterBind ||
-        !vk12.runtimeDescriptorArray)
+        !features.features.shaderSampledImageArrayDynamicIndexing)
         return "descriptor indexing for the bindless texture table";
+
+    VkPhysicalDeviceVulkan12Properties limits{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
+    VkPhysicalDeviceProperties2 all{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &limits};
+    vkGetPhysicalDeviceProperties2(device, &all);
+    //! The limits count a whole pipeline layout: the rest of it binds a handful of buffers.
+    constexpr u32 kOtherBindings = 16;
+    if (std::min(limits.maxPerStageDescriptorUpdateAfterBindSampledImages,
+                 limits.maxDescriptorSetUpdateAfterBindSampledImages) < kBindlessTextures ||
+        std::min(limits.maxPerStageDescriptorUpdateAfterBindSamplers,
+                 limits.maxDescriptorSetUpdateAfterBindSamplers) < kBindlessSamplers ||
+        limits.maxPerStageUpdateAfterBindResources < kBindlessTextures + kBindlessSamplers + kOtherBindings)
+        return "room for the bindless texture table";
     return {};
 }
 
@@ -197,8 +210,6 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
                     "VulkanMemoryManager will not request it either.";
     }
 
-    _maxBindlessTextures = _queryMaxBindlessTextures();
-
     //! What missingRequirement() checked for.
     VkPhysicalDeviceVulkan13Features enabledVk13Features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
                                                          .synchronization2 = VK_TRUE,
@@ -208,7 +219,6 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
         .pNext = &enabledVk13Features,
         .descriptorBindingSampledImageUpdateAfterBind = VK_TRUE,
         .descriptorBindingPartiallyBound = VK_TRUE,
-        .runtimeDescriptorArray = VK_TRUE,
         .timelineSemaphore = VK_TRUE,
         //! Resolves your VUID-VkMemoryAllocateInfo-flags-03331 error -- but
         //! only when the device actually supports it (see above).
@@ -216,6 +226,7 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
 
     VkPhysicalDeviceFeatures2 enabledFeatures2{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
                                                .pNext = &enabledVk12Features};
+    enabledFeatures2.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
     enabledFeatures2.features.samplerAnisotropy = anisotropy ? VK_TRUE : VK_FALSE;
     if (anisotropy)
     {
@@ -250,64 +261,6 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
     }
 
     INK_VERBOSE << "Logical Vulkan device created successfully.";
-}
-
-u32 VkDeviceManager::_queryMaxBindlessTextures() const
-{
-    VkPhysicalDeviceDescriptorIndexingProperties indexingProperties{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES};
-    VkPhysicalDeviceProperties2 properties2{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-                                            .pNext = &indexingProperties};
-    vkGetPhysicalDeviceProperties2(_physicalDevice, &properties2);
-
-    /*
-     * A COMBINED_IMAGE_SAMPLER descriptor is charged against the sampler
-     * *and* the sampled-image budget simultaneously, at both per-stage and
-     * per-set scope, so the table can only be as large as the smallest of
-     * those four update-after-bind limits. Desktop drivers report values in
-     * the millions here and clamp to nothing; mobile drivers are where this
-     * matters, and requesting more than they allow fails outright inside
-     * vkCreateDescriptorSetLayout rather than degrading.
-     */
-    u32 deviceBudget = std::numeric_limits<u32>::max();
-    for (const u32 deviceLimit : {indexingProperties.maxPerStageDescriptorUpdateAfterBindSampledImages,
-                                  indexingProperties.maxPerStageDescriptorUpdateAfterBindSamplers,
-                                  indexingProperties.maxDescriptorSetUpdateAfterBindSampledImages,
-                                  indexingProperties.maxDescriptorSetUpdateAfterBindSamplers})
-    {
-        deviceBudget = std::min(deviceBudget, deviceLimit);
-    }
-
-    /*
-     * Headroom, subtracted from the *device* budget rather than from the
-     * request: the limits above are budgets for the whole pipeline layout,
-     * not for this binding alone, and the 3D pipeline also spends
-     * update-after-bind-capable slots on its transform and light UBOs.
-     * Claiming the entire advertised budget for textures would leave a device
-     * sitting exactly on its cap with nothing left for them -- but a device
-     * whose budget is already far above the request should still get exactly
-     * the request, with no clamp and no warning.
-     */
-    const u32 headroom = static_cast<u32>(AuraSettings::get()->get(setting::vulkanDescriptorHeadroom));
-    deviceBudget = (deviceBudget > headroom) ? (deviceBudget - headroom) : 0;
-
-    const u32 limit = std::min(kDesiredBindlessTextures, deviceBudget);
-
-    if (limit < kMinBindlessTextures)
-    {
-        throw AuraException("Selected physical device has the descriptor-indexing features but "
-                            "its update-after-bind limits are too small to host the bindless texture "
-                            "table VulkanRenderer requires.");
-    }
-
-    if (limit < kDesiredBindlessTextures)
-    {
-        INK_WARN << "Bindless texture table clamped to " << limit
-                 << " slots by device descriptor-indexing limits (asked for " << kDesiredBindlessTextures << ").";
-    }
-
-    INK_VERBOSE << "Bindless texture table capacity: " << limit << " slots.";
-    return limit;
 }
 
 VkDevice *VkDeviceManager::getDevice()

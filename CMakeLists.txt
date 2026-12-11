@@ -87,7 +87,7 @@ message(STATUS "Aura3D: installing as Aura3D_${AURA_PLATFORM_SUFFIX}")
 include(cmake/Platform.cmake)
 include(cmake/Dependencies.cmake)
 include(cmake/Assets.cmake)
-include(cmake/EmbedShaders.cmake)
+include(cmake/Shaders.cmake)
 
 ################################################################################
 # Engine library
@@ -107,15 +107,15 @@ file(GLOB_RECURSE AURA_ENGINE_ALL_HEADERS
 
 # A game only ever touches aura3d::IRenderer (obtained from Engine or
 # RendererFactory) plus the backend-agnostic Core/Renderer/Utils API never
-# a concrete VulkanRenderer/WebGpuRenderer/CPURenderer or the classes behind it
-# (VkDeviceManager, WgpuDevice, ...). Those per-backend directories are
+# a concrete GpuRenderer/CPURenderer or the classes behind it (VulkanBackend,
+# WebGpuBackend, VkDeviceManager, WgpuDevice, ...). Those per-backend directories are
 # therefore split into their own, non-installed file set below: still compiled
 # and still visible to IDEs, just never copied by `cmake --install`.
 #
 # WebGPU's exclusion carries extra weight: its headers include webgpu.h, which is
 # a PRIVATE include directory. Installing them would hand a consumer headers it
 # has no include path for.
-set(AURA_ENGINE_BACKEND_DIR_REGEX "/engine/include/aura/Renderer/(Vulkan|WebGPU|Software)/")
+set(AURA_ENGINE_BACKEND_DIR_REGEX "/engine/include/aura/Renderer/(Gpu|Vulkan|WebGPU|Software)/")
 
 set(AURA_ENGINE_PUBLIC_HEADERS ${AURA_ENGINE_ALL_HEADERS})
 list(FILTER AURA_ENGINE_PUBLIC_HEADERS EXCLUDE REGEX "${AURA_ENGINE_BACKEND_DIR_REGEX}")
@@ -133,6 +133,12 @@ endif()
 if(NOT AURA_ENABLE_WEBGPU)
     list(FILTER AURA_ENGINE_PRIVATE_SOURCES  EXCLUDE REGEX "/engine/src/Renderer/WebGPU/")
     list(FILTER AURA_ENGINE_BACKEND_HEADERS  EXCLUDE REGEX "/engine/include/aura/Renderer/WebGPU/")
+endif()
+
+# What the two GPU backends share: with neither, nothing uses it.
+if(NOT AURA_ENABLE_VULKAN AND NOT AURA_ENABLE_WEBGPU)
+    list(FILTER AURA_ENGINE_PRIVATE_SOURCES  EXCLUDE REGEX "/engine/src/Renderer/Gpu/")
+    list(FILTER AURA_ENGINE_BACKEND_HEADERS  EXCLUDE REGEX "/engine/include/aura/Renderer/Gpu/")
 endif()
 
 if(NOT AURA_ENABLE_CPU)
@@ -292,8 +298,21 @@ if(AURA_ENABLE_CPU)
     target_compile_definitions(Aura3D PUBLIC AURA_HAS_CPU)
 endif()
 
-# Each enabled GPU backend's shaders, generated from resources/shaders at build time.
-aura_embed_shaders(Aura3D)
+# The engine's own shaders: one WGSL source in engine/shaders, and per GPU backend a root file that includes it.
+if(AURA_ENABLE_VULKAN)
+    aura_add_shaders(Aura3D
+        HEADER aura/Renderer/Vulkan/VkAura/VulkanShaders.h
+        NAMESPACE aura3d::vk
+        BACKENDS VULKAN
+        FILES engine/shaders/scene_vulkan.wgsl engine/shaders/batch_vulkan.wgsl)
+endif()
+if(AURA_ENABLE_WEBGPU)
+    aura_add_shaders(Aura3D
+        HEADER aura/Renderer/WebGPU/WgpuAura/WebGpuShaders.h
+        NAMESPACE aura3d::webgpu
+        BACKENDS WEBGPU
+        FILES engine/shaders/scene_webgpu.wgsl engine/shaders/batch_webgpu.wgsl engine/shaders/mipmap.wgsl)
+endif()
 
 # PUBLIC so an application can guard its UI code on the same switch that decided
 # whether the module is in the library at all.

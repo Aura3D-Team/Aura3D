@@ -27,13 +27,8 @@ class CPURenderer : public IRenderer
     VertexBufferHandle createVertexBuffer(std::vector<gfx::Vertex3D> &&vertices) override;
     IndexBufferHandle createIndexBuffer(std::vector<u16> &&indices) override;
     IndexBufferHandle createIndexBuffer(std::vector<u32> &&indices) override;
-    TextureHandle createTextureFromPixels(const u8 *rgbaPixels, u32 width, u32 height) override;
-    TextureHandle createTexture(const TextureDesc &desc, std::span<const std::byte> pixels) override;
-    TextureHandle createDynamicTexture(u32 width, u32 height) override;
-    TextureHandle createCoverageTexture(u32 width, u32 height) override;
-    void updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *rgbaPixels) override;
-    void updateCoverageTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height,
-                                     const u8 *coverage) override;
+    TextureHandle createTexture(const TextureDesc &desc, std::span<const std::byte> pixels = {}) override;
+    void updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *pixels) override;
 
     void endRenderPass() override;
     RenderTargetHandle createRenderTarget(const RenderTargetDesc &desc) override;

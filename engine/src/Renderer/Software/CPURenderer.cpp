@@ -53,6 +53,48 @@ const std::array<u8, 256> &srgbToLinear()
     return value > 0.0f ? static_cast<u32>(std::lround(std::min(value, 1.0f) * 255.0f)) : 0u;
 }
 
+/// @p pixels, tightly packed in @p texture's format, into the rectangle at (@p x, @p y), as the linear ARGB8888 words
+/// the rasteriser samples.
+//! shortcut: linear 8-bit texels, so sRGB loses dark precision and half floats clamp to [0, 1]; store float texels if
+//! the software path ever has to show HDR or banding-free gradients.
+void writeTexels(Texture &texture, u32 x, u32 y, u32 width, u32 height, std::span<const std::byte> pixels)
+{
+    const usize rowBytes = width * static_cast<usize>(bytesPerTexel(texture.format));
+    const std::array<u8, 256> &linear = srgbToLinear();
+    for (u32 row = 0; row < height; ++row)
+    {
+        const auto *source = reinterpret_cast<const u8 *>(pixels.data()) + row * rowBytes;
+        const usize first = static_cast<usize>(y + row) * static_cast<usize>(texture.width) + x;
+        if (texture.format == TextureFormat::Coverage8)
+        {
+            std::memcpy(texture.coverage.data() + first, source, rowBytes);
+            continue;
+        }
+        u32 *target = texture.data.data() + first;
+        for (u32 column = 0; column < width; ++column)
+        {
+            const u8 *texel = source + column * static_cast<usize>(4);
+            u32 r = texel[0], g = texel[1], b = texel[2], a = texel[3];
+            if (texture.format == TextureFormat::Rgba8Srgb)
+            {
+                r = linear[r];
+                g = linear[g];
+                b = linear[b];
+            }
+            else if (texture.format == TextureFormat::Rgba16Float)
+            {
+                std::array<u16, 4> halves{};
+                std::memcpy(halves.data(), source + column * sizeof(halves), sizeof(halves));
+                r = linearByte(halfToFloat(halves[0]));
+                g = linearByte(halfToFloat(halves[1]));
+                b = linearByte(halfToFloat(halves[2]));
+                a = linearByte(halfToFloat(halves[3]));
+            }
+            target[column] = (a << 24u) | (r << 16u) | (g << 8u) | b;
+        }
+    }
+}
+
 //! One level down, box-filtered: each output texel averages the 2x2 block it covers, clamped at an odd edge.
 [[nodiscard]] Texture halve(const Texture &source)
 {
@@ -181,35 +223,6 @@ IndexBufferHandle CPURenderer::createIndexBuffer(std::vector<u32> &&indices)
     return static_cast<IndexBufferHandle>(_indexBufferPool.size());
 }
 
-TextureHandle CPURenderer::createTextureFromPixels(const u8 *rgbaPixels, u32 width, u32 height)
-{
-    if (!rgbaPixels || !validTextureSize(width, height, 4))
-    {
-        INK_ERROR << "CPURenderer: refusing invalid texture data or dimensions";
-        return {};
-    }
-
-    Texture tex(static_cast<int>(width), static_cast<int>(height));
-
-    //! Repack RGBA8 into the ARGB8888 words the framebuffer samples.
-    const size_t texelCount = static_cast<size_t>(width) * height;
-    for (size_t i = 0; i < texelCount; ++i)
-    {
-        const u8 r = rgbaPixels[i * 4 + 0];
-        const u8 g = rgbaPixels[i * 4 + 1];
-        const u8 b = rgbaPixels[i * 4 + 2];
-        const u8 a = rgbaPixels[i * 4 + 3];
-
-        tex.data[i] = (static_cast<u32>(a) << 24) | (static_cast<u32>(r) << 16) | (static_cast<u32>(g) << 8) |
-                      static_cast<u32>(b);
-    }
-
-    //! Textures are stored as mip-level vectors.
-    //! Handle is 1-based so that no valid handle collides with the invalid-handle sentinel.
-    _texturePool.emplace_back().push_back(std::move(tex));
-    return static_cast<TextureHandle>(_texturePool.size()); // 1-based
-}
-
 TextureHandle CPURenderer::createTexture(const TextureDesc &desc, std::span<const std::byte> pixels)
 {
     if (desc.format == TextureFormat::Depth)
@@ -217,47 +230,25 @@ TextureHandle CPURenderer::createTexture(const TextureDesc &desc, std::span<cons
         INK_ERROR << "CPURenderer: TextureFormat::Depth is for render targets, and this backend has no depth targets";
         return {};
     }
-    const u32 texelBytes = bytesPerTexel(desc.format);
+    const bool coverage = desc.format == TextureFormat::Coverage8;
+    const usize texelBytes = bytesPerTexel(desc.format);
     if (!validTextureSize(desc.width, desc.height, texelBytes) ||
-        pixels.size() != static_cast<size_t>(desc.width) * desc.height * texelBytes)
+        (!pixels.empty() && pixels.size() != static_cast<usize>(desc.width) * desc.height * texelBytes))
     {
-        INK_ERROR << "CPURenderer: createTexture pixels do not match the descriptor's size and format";
+        INK_ERROR << "CPURenderer: createTexture: the size is zero or too large, or the pixels do not match it";
         return {};
     }
 
-    //! shortcut: texels are stored as linear 8-bit, so sRGB loses dark precision and half floats clamp to
-    //! [0, 1]; store float texels if the software path ever has to show HDR or banding-free gradients.
-    Texture base(static_cast<i32>(desc.width), static_cast<i32>(desc.height));
+    Texture base(static_cast<i32>(desc.width), static_cast<i32>(desc.height), coverage);
+    base.format = desc.format;
     base.wrapU = desc.sampler.wrapU;
     base.wrapV = desc.sampler.wrapV;
     base.nearest = desc.sampler.magFilter == TextureFilter::Nearest;
-    const auto *bytes = reinterpret_cast<const u8 *>(pixels.data());
-    for (size_t i = 0; i < base.data.size(); ++i)
-    {
-        u32 r = 0, g = 0, b = 0, a = 0;
-        if (desc.format == TextureFormat::Rgba16Float)
-        {
-            std::array<u16, 4> halves{};
-            std::memcpy(halves.data(), bytes + i * 8, sizeof(halves));
-            r = linearByte(halfToFloat(halves[0]));
-            g = linearByte(halfToFloat(halves[1]));
-            b = linearByte(halfToFloat(halves[2]));
-            a = linearByte(halfToFloat(halves[3]));
-        }
-        else
-        {
-            const u8 *texel = bytes + i * 4;
-            const bool srgb = desc.format == TextureFormat::Rgba8Srgb;
-            r = srgb ? srgbToLinear()[texel[0]] : texel[0];
-            g = srgb ? srgbToLinear()[texel[1]] : texel[1];
-            b = srgb ? srgbToLinear()[texel[2]] : texel[2];
-            a = texel[3];
-        }
-        base.data[i] = (a << 24u) | (r << 16u) | (g << 8u) | b;
-    }
+    if (!pixels.empty())
+        writeTexels(base, 0, 0, desc.width, desc.height, pixels);
 
     auto &chain = _texturePool.emplace_back();
-    const u32 levels = desc.mipmaps ? mipLevelCount(desc.width, desc.height) : 1u;
+    const u32 levels = desc.mipmaps && !coverage ? mipLevelCount(desc.width, desc.height) : 1u;
     chain.reserve(levels);
     chain.push_back(std::move(base));
     while (chain.size() < levels)
@@ -266,97 +257,28 @@ TextureHandle CPURenderer::createTexture(const TextureDesc &desc, std::span<cons
     return static_cast<TextureHandle>(_texturePool.size());
 }
 
-TextureHandle CPURenderer::createDynamicTexture(u32 width, u32 height)
+void CPURenderer::updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *pixels)
 {
-    if (!validTextureSize(width, height, 4))
-    {
-        INK_ERROR << "CPURenderer: refusing invalid texture dimensions";
-        return {};
-    }
-
-    //! Texture's constructor zero-fills, i.e. transparent black.
-    Texture tex(static_cast<int>(width), static_cast<int>(height));
-    _texturePool.emplace_back().push_back(std::move(tex));
-    return static_cast<TextureHandle>(_texturePool.size()); // 1-based
-}
-
-TextureHandle CPURenderer::createCoverageTexture(u32 width, u32 height)
-{
-    if (!validTextureSize(width, height, 1))
-    {
-        INK_ERROR << "CPURenderer: refusing invalid coverage texture dimensions";
-        return {};
-    }
-
-    Texture tex(static_cast<i32>(width), static_cast<i32>(height), true);
-    _texturePool.emplace_back().push_back(std::move(tex));
-    return static_cast<TextureHandle>(_texturePool.size());
-}
-
-void CPURenderer::updateCoverageTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height,
-                                              const u8 *coverage)
-{
-    if (!coverage || width == 0 || height == 0)
+    if (!pixels || width == 0 || height == 0)
         return;
-    if (!isValidHandle(handle) || handle.value() > _texturePool.size())
-    {
-        INK_ERROR << "CPURenderer: coverage update on an unknown texture";
-        return;
-    }
-
-    auto &mips = _texturePool[handle.value() - 1];
-    if (mips.empty())
-        return;
-    Texture &tex = mips[0];
-    if (tex.coverage.empty() ||
-        !regionFits(x, y, width, height, static_cast<u32>(tex.width), static_cast<u32>(tex.height)))
-    {
-        INK_ERROR << "CPURenderer: invalid coverage texture update";
-        return;
-    }
-
-    for (u32 row = 0; row < height; ++row)
-        std::memcpy(tex.coverage.data() + static_cast<size_t>(y + row) * tex.width + x,
-                    coverage + static_cast<size_t>(row) * width, width);
-}
-
-void CPURenderer::updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *rgbaPixels)
-{
-    if (!rgbaPixels || width == 0 || height == 0)
-        return;
-
-    if (!isValidHandle(handle) || handle.value() > _texturePool.size())
+    if (!isValidHandle(handle) || handle.value() > _texturePool.size() || _texturePool[handle.value() - 1].empty())
     {
         INK_ERROR << "CPURenderer: updateTextureRegion on an unknown texture";
         return;
     }
-
-    auto &mips = _texturePool[handle.value() - 1];
-    if (mips.empty())
-        return;
-
-    Texture &tex = mips[0];
-    if (!tex.coverage.empty() || tex.levels > 1)
+    Texture &texture = _texturePool[handle.value() - 1].front();
+    if (texture.levels > 1 || texture.format == TextureFormat::Rgba16Float)
     {
-        INK_ERROR << "CPURenderer: RGBA update on a coverage or mipmapped texture";
+        INK_ERROR << "CPURenderer: updateTextureRegion on a mipmapped or half-float texture";
         return;
     }
-    if (!regionFits(x, y, width, height, static_cast<u32>(tex.width), static_cast<u32>(tex.height)))
+    if (!regionFits(x, y, width, height, static_cast<u32>(texture.width), static_cast<u32>(texture.height)))
     {
         INK_ERROR << "CPURenderer: updateTextureRegion rectangle exceeds the texture bounds";
         return;
     }
-
-    //! Repack RGBA8 rows into the ARGB8888 words the framebuffer samples.
-    for (u32 row = 0; row < height; ++row)
-    {
-        const u8 *src = rgbaPixels + static_cast<size_t>(row) * width * 4;
-        u32 *dst = tex.data.data() + static_cast<size_t>(y + row) * tex.width + x;
-
-        for (u32 col = 0; col < width; ++col, src += 4)
-            dst[col] = (static_cast<u32>(src[3]) << 24) | (static_cast<u32>(src[0]) << 16) |
-                       (static_cast<u32>(src[1]) << 8) | static_cast<u32>(src[2]);
-    }
+    const usize bytes = static_cast<usize>(width) * height * bytesPerTexel(texture.format);
+    writeTexels(texture, x, y, width, height, std::as_bytes(std::span{pixels, bytes}));
 }
 
 IRenderer::FrameReach CPURenderer::_acquireFrame()

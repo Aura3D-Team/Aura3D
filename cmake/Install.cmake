@@ -57,6 +57,10 @@ install(
         ${CMAKE_CURRENT_BINARY_DIR}/Aura3DConfigVersion.cmake
         ${CMAKE_CURRENT_BINARY_DIR}/Aura3D-deps-${AURA_PLATFORM_SUFFIX}.cmake
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/PlatformSuffix.cmake
+        # aura_add_shaders(), for the pipelines and kernels of an app that uses the package.
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/Shaders.cmake
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ShaderIncludes.cmake
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ShaderHeader.cmake
     DESTINATION ${AURA_INSTALL_CMAKEDIR}
 )
 

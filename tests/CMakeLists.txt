@@ -92,37 +92,21 @@ if(NOT CMAKE_CROSSCOMPILING)
         VERBATIM)
 endif()
 
-# Includes a generated header, so it must not compile before the engine's are written.
-add_dependencies(test_shader_loader aura3d_embedded_shaders)
+# The engine's own shaders as the library embeds them.
+get_target_property(_aura_engine_dir Aura3D BINARY_DIR)
+target_include_directories(test_shader_loader PRIVATE "${_aura_engine_dir}/generated/include")
+if(TARGET Aura3D_shaders)
+    add_dependencies(test_shader_loader Aura3D_shaders)
+endif()
 
 # Explicit benchmark executable; requires a display only when a backend is passed.
 if(AURA_ENABLE_UI AND NOT CMAKE_CROSSCOMPILING)
     add_executable(benchmark_runtime benchmark_runtime.cpp)
     target_link_libraries(benchmark_runtime PRIVATE Aura3D::Aura3D)
-    # The compute and pipeline checks' shaders: SPIR-V next to the binary when a compiler is found, and the .wgsl sources.
-    target_compile_definitions(benchmark_runtime PRIVATE
-        AURA_TEST_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-        AURA_TEST_SPIRV_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders")
-    if(AURA_GLSL_COMPILER)
-        set(_test_spirv "")
-        foreach(_name grid.comp pipeline.vert pipeline.frag depth.frag shade.frag fullscreen.vert invert.frag many.frag)
-            set(_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_name}")
-            set(_spirv "${CMAKE_CURRENT_BINARY_DIR}/shaders/${_name}.spv")
-            if(AURA_GLSL_COMPILER MATCHES "glslang")
-                set(_compile "${AURA_GLSL_COMPILER}" -V "${_source}" -o "${_spirv}")
-            else()
-                set(_compile "${AURA_GLSL_COMPILER}" "${_source}" -o "${_spirv}")
-            endif()
-            add_custom_command(
-                OUTPUT "${_spirv}"
-                COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
-                COMMAND ${_compile}
-                DEPENDS "${_source}"
-                COMMENT "Compiling SPIR-V: ${_name}"
-                VERBATIM)
-            list(APPEND _test_spirv "${_spirv}")
-        endforeach()
-        add_custom_target(benchmark_runtime_shaders DEPENDS ${_test_spirv})
-        add_dependencies(benchmark_runtime benchmark_runtime_shaders)
-    endif()
+    # The compute and pipeline checks' own shaders, through the same function an app uses.
+    aura_add_shaders(benchmark_runtime
+        HEADER BenchmarkShaders.h
+        NAMESPACE test_shaders
+        FILES shaders/depth.wgsl shaders/grid.wgsl shaders/invert.wgsl shaders/many.wgsl shaders/pipeline.wgsl
+              shaders/shade.wgsl)
 endif()

@@ -2,9 +2,9 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 
-#include "aura/Renderer/WebGPU/WgpuAura/EmbeddedWgsl.h"
+#include "aura/Renderer/WebGPU/WgpuAura/WebGpuShaders.h"
+#include "aura/Renderer/WebGPU/WgpuAura/WgpuBindings/WgpuBindings.h"
 
 namespace aura3d
 {
@@ -47,128 +47,132 @@ WGPUTextureFormat nativeFormat(TextureFormat format) noexcept
         return WGPUTextureFormat_RGBA16Float;
     case TextureFormat::Depth:
         return kDepthFormat;
+    case TextureFormat::Coverage8: //!< Needs a swizzle WebGPU has not; GpuRenderer expands it.
+        break;
     }
     return WGPUTextureFormat_Undefined;
 }
 
-WgpuTextureStore::WgpuTextureStore(WgpuDevice &device) : _device(device)
+Ref<WGPUTexture> WgpuTextureStore::_allocate(glm::uvec2 size, TextureFormat format, u32 levels,
+                                             WGPUTextureUsage usage) const
 {
-}
-
-const WgpuTextureStore::Entry *WgpuTextureStore::find(TextureHandle handle) const noexcept
-{
-    return isValidHandle(handle) && handle.value() <= _entries.size() ? &_entries[handle.value() - 1] : nullptr;
-}
-
-TextureHandle WgpuTextureStore::_add(Entry entry, TextureHandle replace)
-{
-    if (find(replace))
-    {
-        _entries[replace.value() - 1] = std::move(entry);
-        return replace;
-    }
-    _entries.push_back(std::move(entry));
-    return TextureHandle{static_cast<u32>(_entries.size())};
-}
-
-Ref<WGPUTexture> WgpuTextureStore::_allocate(const TextureDesc &desc, u32 levels, WGPUTextureUsage usage) const
-{
-    const u32 limit = _device.limits().maxTextureDimension2D;
-    if (desc.width == 0 || desc.height == 0 || desc.width > limit || desc.height > limit)
-    {
-        INK_ERROR << "WebGPU: a texture of " << desc.width << "x" << desc.height << " does not fit this device (1 to "
-                  << limit << " a side)";
-        return {};
-    }
     WGPUTextureDescriptor descriptor = WGPU_TEXTURE_DESCRIPTOR_INIT;
     descriptor.label = text("Aura3D texture");
-    descriptor.usage = usage;
+    descriptor.usage = usage | WGPUTextureUsage_TextureBinding;
     descriptor.dimension = WGPUTextureDimension_2D;
-    descriptor.size = {desc.width, desc.height, 1};
-    descriptor.format = nativeFormat(desc.format);
+    descriptor.size = {size.x, size.y, 1};
+    descriptor.format = nativeFormat(format);
     descriptor.mipLevelCount = levels;
     descriptor.sampleCount = 1;
     return Ref{wgpuDeviceCreateTexture(_device.device(), &descriptor)};
 }
 
-TextureHandle WgpuTextureStore::create(const TextureDesc &desc, std::span<const std::byte> pixels)
+bool WgpuTextureStore::create(const TextureDesc &desc, std::span<const std::byte> pixels)
 {
-    const usize expected = static_cast<usize>(desc.width) * desc.height * bytesPerTexel(desc.format);
-    if (desc.format == TextureFormat::Depth || (!pixels.empty() && pixels.size() != expected))
-    {
-        INK_ERROR << "WebGPU: createTexture takes width * height texels of a colour format";
-        return {};
-    }
+    if (desc.format == TextureFormat::Depth)
+        return createAttachment(_entries.next(), {desc.width, desc.height}, desc.format);
     const u32 levels = desc.mipmaps ? mipLevelCount(desc.width, desc.height) : 1;
-    WGPUTextureUsage usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    WGPUTextureUsage usage = WGPUTextureUsage_CopyDst;
     if (levels > 1)
         usage |= WGPUTextureUsage_RenderAttachment;
 
-    Entry entry;
-    entry.texture = _allocate(desc, levels, usage);
+    Entry entry{.size = {desc.width, desc.height}, .format = desc.format};
+    entry.texture = _allocate(entry.size, desc.format, levels, usage);
     if (!entry.texture)
-        return {};
+        return false;
     if (!pixels.empty())
-        _write(entry.texture.get(), 0, 0, desc.width, desc.height, bytesPerTexel(desc.format), pixels.data());
+        _write(entry.texture.get(), {0, 0}, entry.size, pixels);
     if (levels > 1)
         _generateMips(entry.texture.get(), nativeFormat(desc.format), levels);
     entry.view = Ref{wgpuTextureCreateView(entry.texture.get(), nullptr)};
     entry.sampler = _samplerFor(desc.sampler);
-    entry.width = desc.width;
-    entry.height = desc.height;
-    entry.format = desc.format;
-    entry.updatable = levels == 1 && bytesPerTexel(desc.format) == 4;
-    return _add(std::move(entry));
-}
-
-TextureHandle WgpuTextureStore::createAttachment(u32 width, u32 height, TextureFormat format, TextureHandle replace)
-{
-    Entry entry;
-    entry.texture =
-        _allocate({.width = width, .height = height, .format = format}, 1,
-                  WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc);
-    if (!entry.texture)
-        return {};
-    entry.view = Ref{wgpuTextureCreateView(entry.texture.get(), nullptr)};
-    //! Depth is never filtered: https://www.w3.org/TR/webgpu/#depth-formats
-    const TextureFilter filter = format == TextureFormat::Depth ? TextureFilter::Nearest : TextureFilter::Linear;
-    entry.sampler = _samplerFor({.magFilter = filter,
-                                 .minFilter = filter,
-                                 .mipFilter = filter,
-                                 .wrapU = TextureWrap::ClampToEdge,
-                                 .wrapV = TextureWrap::ClampToEdge});
-    entry.width = width;
-    entry.height = height;
-    entry.format = format;
-    return _add(std::move(entry), replace);
-}
-
-bool WgpuTextureStore::updateRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *rgba)
-{
-    const Entry *entry = find(handle);
-    if (!entry || !rgba || width == 0 || height == 0)
-        return false;
-    if (!entry->updatable || !regionFits(x, y, width, height, entry->width, entry->height))
-    {
-        INK_ERROR << "WebGPU: updateTextureRegion needs an RGBA8 texture without mipmaps and a rectangle inside it";
-        return false;
-    }
-    _write(entry->texture.get(), x, y, width, height, 4, rgba);
+    _entries.add(std::move(entry));
     return true;
 }
 
-void WgpuTextureStore::_write(WGPUTexture texture, u32 x, u32 y, u32 width, u32 height, u32 texelBytes,
-                              const void *pixels) const
+bool WgpuTextureStore::createAttachment(TextureHandle handle, glm::uvec2 size, TextureFormat format)
+{
+    const bool depthMap = format == TextureFormat::Depth;
+    Entry entry{.size = size, .format = format};
+    entry.texture = _allocate(size, format, 1, WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc);
+    if (!entry.texture)
+        return false;
+    entry.view = Ref{wgpuTextureCreateView(entry.texture.get(), nullptr)};
+    entry.sampler = _samplerFor(depthMap ? gpu::kDepthMapSampler : gpu::kTargetSampler);
+    if (depthMap)
+    {
+        //! A new texture is all zero, which for a depth map means "everything is in shadow". A pass is the only way to
+        //! clear one: https://www.w3.org/TR/webgpu/#abstract-opdef-depth-or-stencil-aspect
+        WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        depth.view = entry.view.get();
+        depth.depthLoadOp = WGPULoadOp_Clear;
+        depth.depthStoreOp = WGPUStoreOp_Store;
+        depth.depthClearValue = 1.0f;
+        WGPURenderPassDescriptor pass = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        pass.depthStencilAttachment = &depth;
+        const Ref encoder{wgpuDeviceCreateCommandEncoder(_device.device(), nullptr)};
+        const Ref clear{wgpuCommandEncoderBeginRenderPass(encoder.get(), &pass)};
+        wgpuRenderPassEncoderEnd(clear.get());
+        const Ref commands{wgpuCommandEncoderFinish(encoder.get(), nullptr)};
+        _device.submit(commands.get());
+    }
+    if (Entry *existing = _entries.find(handle))
+        *existing = std::move(entry);
+    else
+        _entries.add(std::move(entry));
+    return true;
+}
+
+void WgpuTextureStore::write(TextureHandle handle, glm::uvec2 at, glm::uvec2 size,
+                             std::span<const std::byte> texels) const
+{
+    _write(_entries[handle].texture.get(), at, size, texels);
+}
+
+void WgpuTextureStore::_write(WGPUTexture texture, glm::uvec2 at, glm::uvec2 size,
+                              std::span<const std::byte> texels) const
 {
     WGPUTexelCopyTextureInfo target = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     target.texture = texture;
-    target.origin = {x, y, 0};
+    target.origin = {at.x, at.y, 0};
     WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    layout.bytesPerRow = width * texelBytes;
-    layout.rowsPerImage = height;
-    const WGPUExtent3D size{width, height, 1};
-    wgpuQueueWriteTexture(_device.queue(), &target, pixels, static_cast<usize>(width) * height * texelBytes, &layout,
-                          &size);
+    layout.bytesPerRow = static_cast<u32>(texels.size() / size.y);
+    layout.rowsPerImage = size.y;
+    const WGPUExtent3D extent{size.x, size.y, 1};
+    wgpuQueueWriteTexture(_device.queue(), &target, texels.data(), texels.size(), &layout, &extent);
+}
+
+bool WgpuTextureStore::read(TextureHandle handle, std::span<std::byte> texels) const
+{
+    const Entry &entry = _entries[handle];
+    //! Rows are copied at multiples of 256 bytes: https://www.w3.org/TR/webgpu/#gputexelcopybufferlayout
+    const usize rowBytes = texels.size() / entry.size.y;
+    const usize stride = alignUp(rowBytes, 256);
+    const usize bytes = stride * entry.size.y;
+    const Ref<WGPUBuffer> readback =
+        _device.createBuffer("Aura3D readback", bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+    if (!readback)
+        return false;
+
+    WGPUTexelCopyTextureInfo source = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    source.texture = entry.texture.get();
+    WGPUTexelCopyBufferInfo destination = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+    destination.buffer = readback.get();
+    destination.layout.bytesPerRow = static_cast<u32>(stride);
+    destination.layout.rowsPerImage = entry.size.y;
+    const WGPUExtent3D extent{entry.size.x, entry.size.y, 1};
+    const Ref encoder{wgpuDeviceCreateCommandEncoder(_device.device(), nullptr)};
+    wgpuCommandEncoderCopyTextureToBuffer(encoder.get(), &source, &destination, &extent);
+    const Ref commands{wgpuCommandEncoderFinish(encoder.get(), nullptr)};
+    _device.submit(commands.get());
+
+    std::vector<std::byte> rows(bytes);
+    if (!_device.read(readback.get(), rows))
+        return false;
+    for (u32 y = 0; y < entry.size.y; ++y)
+        std::ranges::copy(std::span{rows}.subspan(y * stride, rowBytes),
+                          texels.subspan(y * rowBytes, rowBytes).begin());
+    return true;
 }
 
 WGPUSampler WgpuTextureStore::_samplerFor(const SamplerDesc &desc)
@@ -199,7 +203,7 @@ WGPURenderPipeline WgpuTextureStore::_mipPipeline(WGPUTextureFormat format)
         if (made == format)
             return pipeline.get();
     if (!_mipShader)
-        _mipShader = _device.createShader("wgpu_mipmap.wgsl", wgpu_mipmap_wgsl);
+        _mipShader = _device.createShader("mipmap.wgsl", mipmap.wgsl);
     if (!_mipShader)
         return nullptr;
 
@@ -225,7 +229,7 @@ void WgpuTextureStore::_generateMips(WGPUTexture texture, WGPUTextureFormat form
     if (!pipeline)
         return;
     const Ref layout{wgpuRenderPipelineGetBindGroupLayout(pipeline, 0)};
-    WGPUSampler linear = _samplerFor({.wrapU = TextureWrap::ClampToEdge, .wrapV = TextureWrap::ClampToEdge});
+    WGPUSampler linear = _samplerFor(gpu::kTargetSampler);
     const auto level = [&](u32 index)
     {
         WGPUTextureViewDescriptor descriptor = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
@@ -239,15 +243,8 @@ void WgpuTextureStore::_generateMips(WGPUTexture texture, WGPUTextureFormat form
     for (u32 index = 1; index < levels; ++index)
     {
         Ref<WGPUTextureView> destination = level(index);
-        std::array<WGPUBindGroupEntry, 2> entries{WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
-        entries[0].textureView = source.get();
-        entries[1].binding = 1;
-        entries[1].sampler = linear;
-        WGPUBindGroupDescriptor groupDescriptor = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        groupDescriptor.layout = layout.get();
-        groupDescriptor.entries = entries.data();
-        groupDescriptor.entryCount = entries.size();
-        const Ref group{wgpuDeviceCreateBindGroup(_device.device(), &groupDescriptor)};
+        const Ref<WGPUBindGroup> group = createBindGroup(
+            _device, layout.get(), std::array{boundTexture(0, source.get()), boundSampler(1, linear)});
 
         WGPURenderPassColorAttachment colour = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         colour.view = destination.get();

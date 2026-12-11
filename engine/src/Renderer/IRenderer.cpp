@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <utility>
 
 #include "aura/Core/AuraSettings/AuraSettings.h"
@@ -272,40 +271,42 @@ void IRenderer::run(move_only_function<void(const Frame &)> onFrame)
     _lazyFrames = false;
 }
 
-/*
- * Everything below is backend-independent: decoding an image, pairing a
- * vertex/index buffer into a mesh and tracking materials look identical for
- * Vulkan, WebGPU and the software rasteriser. They are implemented once here on
- * top of each backend's primitives (createTextureFromPixels, createVertexBuffer,
- * bindTexture, ...) instead of being repeated three times. Backends may still
- * override any of them where they can do better.
- */
-
 bool IRenderer::reloadShaders(const std::filesystem::path &)
 {
     return false;
 }
 
+TextureHandle IRenderer::createTextureFromPixels(const u8 *rgbaPixels, u32 width, u32 height)
+{
+    if (!rgbaPixels)
+    {
+        INK_ERROR << "createTextureFromPixels: no pixels";
+        return {};
+    }
+    return createTexture({.width = width, .height = height, .format = TextureFormat::Rgba8Unorm, .mipmaps = false},
+                         std::as_bytes(std::span{rgbaPixels, static_cast<usize>(width) * height * 4}));
+}
+
+TextureHandle IRenderer::createDynamicTexture(u32 width, u32 height)
+{
+    return createTexture({.width = width, .height = height, .format = TextureFormat::Rgba8Unorm, .mipmaps = false});
+}
+
+TextureHandle IRenderer::createCoverageTexture(u32 width, u32 height)
+{
+    return createTexture({.width = width, .height = height, .format = TextureFormat::Coverage8, .mipmaps = false});
+}
+
 TextureHandle IRenderer::createTextureFromFile(const std::string &path)
 {
-    ImageData image = ImageLoader::loadRGBA(path);
-
-    if (!image.valid())
-    {
-        INK_WARN << "createTextureFromFile: '" << path << "' unavailable; substituting the checkerboard fallback";
-        image = ImageLoader::makeCheckerboard();
-    }
-
-    return createTextureFromPixels(image.pixels.data(), image.width, image.height);
+    return createTextureFromFile(path, {.format = TextureFormat::Rgba8Unorm, .mipmaps = false});
 }
 
 TextureHandle IRenderer::createTextureFromFile(const std::string &path, TextureDesc desc)
 {
-    if (desc.format == TextureFormat::Rgba16Float || desc.format == TextureFormat::Depth)
+    if (desc.format != TextureFormat::Rgba8Unorm && desc.format != TextureFormat::Rgba8Srgb)
     {
-        INK_ERROR << "createTextureFromFile: '" << path << "' decodes to 8 bits; "
-                  << (desc.format == TextureFormat::Depth ? "Depth is for render targets"
-                                                          : "Rgba16Float needs its own pixels");
+        INK_ERROR << "createTextureFromFile: '" << path << "' decodes to RGBA8, so it needs an Rgba8 format";
         return {};
     }
     ImageData image = ImageLoader::loadRGBA(path);
@@ -317,18 +318,6 @@ TextureHandle IRenderer::createTextureFromFile(const std::string &path, TextureD
     desc.width = static_cast<u32>(image.width);
     desc.height = static_cast<u32>(image.height);
     return createTexture(desc, std::as_bytes(std::span(image.pixels)));
-}
-
-TextureHandle IRenderer::createTexture(const TextureDesc &desc, std::span<const std::byte> pixels)
-{
-    //! For renderers that predate TextureDesc: the pixels arrive, the format and sampler do not.
-    if (desc.format == TextureFormat::Rgba16Float || desc.format == TextureFormat::Depth ||
-        pixels.size() != static_cast<usize>(desc.width) * desc.height * bytesPerTexel(desc.format))
-    {
-        INK_ERROR << "createTexture: this renderer takes RGBA8 pixels of exactly width * height * 4 bytes";
-        return {};
-    }
-    return createTextureFromPixels(reinterpret_cast<const u8 *>(pixels.data()), desc.width, desc.height);
 }
 
 RenderTargetHandle IRenderer::createRenderTarget(const RenderTargetDesc &)
@@ -431,40 +420,6 @@ TextureHandle IRenderer::createCheckerboardTexture(u32 size)
     return createTextureFromPixels(image.pixels.data(), image.width, image.height);
 }
 
-TextureHandle IRenderer::createCoverageTexture(u32 width, u32 height)
-{
-    if (width == 0 || height == 0 || static_cast<u64>(width) * height > std::numeric_limits<usize>::max() / 4)
-        return {};
-
-    std::vector<u8> rgba(static_cast<usize>(width) * height * 4, 255);
-    for (usize i = 3; i < rgba.size(); i += 4)
-        rgba[i] = 0;
-    const TextureHandle handle = createDynamicTexture(width, height);
-    if (isValidHandle(handle))
-    {
-        updateTextureRegion(handle, 0, 0, width, height, rgba.data());
-        _coverageFallbacks[handle] = {width, height};
-    }
-    return handle;
-}
-
-void IRenderer::updateCoverageTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height,
-                                            const u8 *coverage)
-{
-    const auto entry = _coverageFallbacks.find(handle);
-    if (!coverage || width == 0 || height == 0 || entry == _coverageFallbacks.end())
-        return;
-    const glm::uvec2 size = entry->second;
-    if (!regionFits(x, y, width, height, size.x, size.y))
-        return;
-
-    const usize count = static_cast<usize>(width) * height;
-    std::vector<u8> rgba(count * 4, 255);
-    for (usize i = 0; i < count; ++i)
-        rgba[i * 4 + 3] = coverage[i];
-    updateTextureRegion(handle, x, y, width, height, rgba.data());
-}
-
 bool IRenderer::updateMesh(MeshHandle mesh, std::span<const gfx::Vertex3D> vertices)
 {
     ensureFrame();
@@ -482,8 +437,6 @@ bool IRenderer::_updateVertexBuffer(VertexBufferHandle, std::span<const gfx::Ver
 
 MeshHandle IRenderer::createMesh(const gfx::Mesh3D &mesh)
 {
-    //! The caller keeps its mesh, so its arrays are copied here and the copies
-    //! are what gets moved onward.
     return createMesh(gfx::Mesh3D{mesh.vertices, mesh.indices});
 }
 
@@ -500,10 +453,6 @@ MeshHandle IRenderer::createMesh(gfx::Mesh3D &&mesh)
     record.vertexCount = static_cast<u32>(mesh.vertices.size());
     record.bounds = boundsOf(mesh.vertices);
 
-    /*
-     * Moved, not copied. createVertexBuffer/createIndexBuffer already take
-     * their arrays by rvalue reference
-     */
     record.vertexBuffer = createVertexBuffer(std::move(mesh.vertices));
     record.indexBuffer = createIndexBuffer(std::move(mesh.indices));
 
@@ -534,21 +483,8 @@ void IRenderer::drawMesh(MeshHandle mesh, TextureHandle texture)
 
 void IRenderer::drawMeshes(std::span<const DrawItem> items)
 {
-    /*
-     * The straightforward serial reading of the batch, and the definition of
-     * what any overriding backend must reproduce. A backend that records the
-     * items concurrently is still expected to produce this exact draw order.
-     *
-     * setTransform() takes a full TransformUBO, so the caller's view/proj have
-     * to be preserved while only the model matrix varies per item; the last
-     * value the caller set is read back here rather than being re-derived.
-     *
-     * Scoped as RecordScene here rather than in each backend: this body *is*
-     * the scene-recording phase for the software rasteriser, which inherits it.
-     * The GPU backends override drawMeshes() and open their own RecordScene
-     * scope, so the phase means the same thing on all three and is never
-     * double-counted.
-     */
+    //! The definition of what an override must draw, whatever it does to draw it faster. RecordScene is opened here and
+    //! by each override, so the phase means the same on every backend and is never counted twice.
     AURA_FRAME_SCOPE(FramePhase::RecordScene);
 
     const gfx::TransformUBO caller = _currentTransform;
@@ -719,10 +655,13 @@ const Material *IRenderer::getMaterial(MaterialHandle handle) const
 
 void IRenderer::clearSharedResources()
 {
-    _coverageFallbacks.clear();
     _meshes.clear();
     _materials.clear();
     _currentMaterial = Material{};
+    _currentMaterialHandle = {};
+    _currentVertexBuffer = {};
+    _currentIndexBuffer = {};
+    _currentTexture = {};
 }
 
 } // namespace aura3d

@@ -8,6 +8,7 @@
 
 #include <webgpu/webgpu.h>
 
+#include "aura/Renderer/Gpu/FrameArena.h"
 #include "aura/aura.h"
 
 /**
@@ -152,10 +153,7 @@ struct PassFormats
     bool operator==(const PassFormats &) const = default;
 };
 
-[[nodiscard]] constexpr u64 alignUp(u64 value, u64 alignment) noexcept
-{
-    return (value + alignment - 1) / alignment * alignment;
-}
+using gpu::alignUp;
 
 } // namespace webgpu
 } // namespace aura3d

@@ -78,7 +78,7 @@ class VkCommandManager
      * Each is allocated from the calling thread's render pool for its own
      * frame index, so resetRenderPools(frame) recycles exactly one of them.
      */
-    VkFixedArray<VkCommandBuffer> createCommandBuffer();
+    std::vector<VkCommandBuffer> createCommandBuffer();
 
     /**
      * @brief Hands out a secondary command buffer for @p frameIndex, for
@@ -166,7 +166,7 @@ class VkCommandManager
         }
 
         VkCommandPool upload = VK_NULL_HANDLE;
-        VkFixedArray<RenderPool> render;
+        std::vector<RenderPool> render;
     };
 
     /**

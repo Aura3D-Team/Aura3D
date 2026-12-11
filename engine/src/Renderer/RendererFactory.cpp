@@ -1,11 +1,14 @@
 #include "aura/Renderer/RendererFactory.h"
 
+#if defined(AURA_HAS_VULKAN) || defined(AURA_HAS_WEBGPU)
+#include "aura/Renderer/Gpu/GpuRenderer.h"
+#endif
 #ifdef AURA_HAS_VULKAN
 #include "aura/Renderer/Vulkan/VkAura/VkLoader/VkLoader.h"
-#include "aura/Renderer/Vulkan/VulkanRenderer.h"
+#include "aura/Renderer/Vulkan/VulkanBackend.h"
 #endif
 #ifdef AURA_HAS_WEBGPU
-#include "aura/Renderer/WebGPU/WebGpuRenderer.h"
+#include "aura/Renderer/WebGPU/WebGpuBackend.h"
 #endif
 #ifdef AURA_HAS_CPU
 #include "aura/Renderer/Software/CPURenderer.h"
@@ -150,13 +153,13 @@ std::unique_ptr<IRenderer> RendererFactory::create(RendererChoice choice, const 
     {
 #ifdef AURA_HAS_VULKAN
     case RendererChoice::VULKAN:
-        renderer = std::make_unique<vk::VulkanRenderer>(details);
+        renderer = std::make_unique<gpu::GpuRenderer>(details, std::make_unique<vk::VulkanBackend>());
         break;
 #endif
 
 #ifdef AURA_HAS_WEBGPU
     case RendererChoice::WEBGPU:
-        renderer = std::make_unique<webgpu::WebGpuRenderer>(details);
+        renderer = std::make_unique<gpu::GpuRenderer>(details, std::make_unique<webgpu::WebGpuBackend>());
         break;
 #endif
 

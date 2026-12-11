@@ -1,13 +1,10 @@
 #include "aura/Renderer/WebGPU/WgpuAura/WgpuPipelines/WgpuPipelines.h"
 
-#include <algorithm>
 #include <array>
-#include <cstddef>
 
-#include "aura/Core/AuraCore.h"
 #include "aura/Core/AuraException/AuraException.h"
-#include "aura/Core/Files.h"
-#include "aura/Renderer/WebGPU/WgpuAura/EmbeddedWgsl.h"
+#include "aura/Renderer/WebGPU/WgpuAura/WebGpuShaders.h"
+#include "aura/Renderer/WebGPU/WgpuAura/WgpuBindings/WgpuBindings.h"
 
 namespace aura3d
 {
@@ -17,22 +14,12 @@ namespace webgpu
 namespace
 {
 
-[[nodiscard]] constexpr WGPUVertexAttribute attribute(u32 location, WGPUVertexFormat format, usize offset) noexcept
+[[nodiscard]] WGPUVertexFormat vertexFormat(u32 floats) noexcept
 {
-    return {nullptr, format, offset, location};
+    constexpr std::array kFormats{WGPUVertexFormat_Float32, WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32x3,
+                                  WGPUVertexFormat_Float32x4};
+    return kFormats[floats - 1];
 }
-
-constexpr std::array kMeshAttributes{
-    attribute(0, WGPUVertexFormat_Float32x3, offsetof(gfx::Vertex3D, pos)),
-    attribute(1, WGPUVertexFormat_Float32x2, offsetof(gfx::Vertex3D, texCoord)),
-    attribute(2, WGPUVertexFormat_Float32x4, offsetof(gfx::Vertex3D, color)),
-    attribute(3, WGPUVertexFormat_Float32x3, offsetof(gfx::Vertex3D, normal)),
-};
-constexpr std::array kBatchAttributes{
-    attribute(0, WGPUVertexFormat_Float32x3, offsetof(gfx::BatchVertex, pos)),
-    attribute(1, WGPUVertexFormat_Float32x2, offsetof(gfx::BatchVertex, texCoord)),
-    attribute(2, WGPUVertexFormat_Float32x4, offsetof(gfx::BatchVertex, color)),
-};
 
 } // namespace
 
@@ -41,7 +28,7 @@ Ref<WGPURenderPipeline> createRenderPipeline(WgpuDevice &device, const PipelineR
 {
     const auto has = [&](PipelineState flag)
     {
-        return INK_FLAG_CHECK(recipe.state, flag);
+        return INK_FLAG_CHECK(recipe.draw.state, flag);
     };
 
     WGPURenderPipelineDescriptor descriptor = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
@@ -49,21 +36,15 @@ Ref<WGPURenderPipeline> createRenderPipeline(WgpuDevice &device, const PipelineR
     descriptor.layout = recipe.layout;
     descriptor.vertex.module = recipe.vertex;
     descriptor.vertex.entryPoint = text(recipe.vertexEntry);
+    std::vector<WGPUVertexAttribute> attributes;
+    for (const gpu::VertexAttribute &attribute : gpu::attributesOf(recipe.draw.input))
+        attributes.push_back({nullptr, vertexFormat(attribute.floats), attribute.offset, attribute.location});
     WGPUVertexBufferLayout buffer = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
     buffer.stepMode = WGPUVertexStepMode_Vertex;
-    if (recipe.input == VertexLayout::Mesh)
-    {
-        buffer.arrayStride = sizeof(gfx::Vertex3D);
-        buffer.attributes = kMeshAttributes.data();
-        buffer.attributeCount = kMeshAttributes.size();
-    }
-    else if (recipe.input == VertexLayout::Batch)
-    {
-        buffer.arrayStride = sizeof(gfx::BatchVertex);
-        buffer.attributes = kBatchAttributes.data();
-        buffer.attributeCount = kBatchAttributes.size();
-    }
-    if (recipe.input != VertexLayout::None)
+    buffer.arrayStride = gpu::strideOf(recipe.draw.input);
+    buffer.attributes = attributes.data();
+    buffer.attributeCount = attributes.size();
+    if (!attributes.empty())
     {
         descriptor.vertex.buffers = &buffer;
         descriptor.vertex.bufferCount = 1;
@@ -94,7 +75,9 @@ Ref<WGPURenderPipeline> createRenderPipeline(WgpuDevice &device, const PipelineR
     WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
     depth.format = kDepthFormat;
     const bool tested = has(PipelineState::DepthTest);
-    depth.depthCompare = tested ? recipe.depthCompare : WGPUCompareFunction_Always;
+    depth.depthCompare = !tested                          ? WGPUCompareFunction_Always
+                         : recipe.draw.passesAtEqualDepth ? WGPUCompareFunction_LessEqual
+                                                          : WGPUCompareFunction_Less;
     depth.depthWriteEnabled = tested && has(PipelineState::DepthWrite) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
     if (formats.depth)
         descriptor.depthStencil = &depth;
@@ -113,155 +96,74 @@ Ref<WGPURenderPipeline> createRenderPipeline(WgpuDevice &device, const PipelineR
     return pipeline;
 }
 
-WGPUBindGroupLayoutEntry uniformEntry(u32 binding, WGPUShaderStage stages, u64 bytes, bool dynamicOffset)
-{
-    WGPUBindGroupLayoutEntry entry = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-    entry.binding = binding;
-    entry.visibility = stages;
-    entry.buffer.type = WGPUBufferBindingType_Uniform;
-    entry.buffer.hasDynamicOffset = dynamicOffset;
-    entry.buffer.minBindingSize = bytes;
-    return entry;
-}
-
-WGPUBindGroupLayoutEntry storageEntry(u32 binding, WGPUShaderStage stages, WGPUBufferBindingType type)
-{
-    WGPUBindGroupLayoutEntry entry = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-    entry.binding = binding;
-    entry.visibility = stages;
-    entry.buffer.type = type;
-    return entry;
-}
-
-WGPUBindGroupLayoutEntry textureEntry(u32 binding, WGPUShaderStage stages, bool depth)
-{
-    WGPUBindGroupLayoutEntry entry = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-    entry.binding = binding;
-    entry.visibility = stages;
-    entry.texture.sampleType = depth ? WGPUTextureSampleType_Depth : WGPUTextureSampleType_Float;
-    entry.texture.viewDimension = WGPUTextureViewDimension_2D;
-    return entry;
-}
-
-WGPUBindGroupLayoutEntry samplerEntry(u32 binding, WGPUShaderStage stages, bool depth)
-{
-    WGPUBindGroupLayoutEntry entry = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-    entry.binding = binding;
-    entry.visibility = stages;
-    entry.sampler.type = depth ? WGPUSamplerBindingType_NonFiltering : WGPUSamplerBindingType_Filtering;
-    return entry;
-}
-
-Ref<WGPUBindGroupLayout> createBindGroupLayout(WgpuDevice &device, std::span<const WGPUBindGroupLayoutEntry> entries)
-{
-    WGPUBindGroupLayoutDescriptor descriptor = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    descriptor.entries = entries.data();
-    descriptor.entryCount = entries.size();
-    return Ref{wgpuDeviceCreateBindGroupLayout(device.device(), &descriptor)};
-}
-
-Ref<WGPUPipelineLayout> createPipelineLayout(WgpuDevice &device, std::span<const WGPUBindGroupLayout> groups)
-{
-    WGPUPipelineLayoutDescriptor descriptor = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-    descriptor.bindGroupLayouts = groups.data();
-    descriptor.bindGroupLayoutCount = groups.size();
-    return Ref{wgpuDeviceCreatePipelineLayout(device.device(), &descriptor)};
-}
-
 WgpuPipelines::WgpuPipelines(WgpuDevice &device) : _device(device)
 {
     constexpr WGPUShaderStage kVertex = WGPUShaderStage_Vertex;
     constexpr WGPUShaderStage kFragment = WGPUShaderStage_Fragment;
 
-    _layouts.frame = createBindGroupLayout(
-        device, std::array{uniformEntry(0, kVertex | kFragment, sizeof(glm::mat4) + sizeof(glm::vec4), true),
-                           uniformEntry(1, kFragment, sizeof(gfx::LightingUBO), true)});
-    _layouts.instances =
-        createBindGroupLayout(device, std::array{storageEntry(0, kVertex, WGPUBufferBindingType_ReadOnlyStorage)});
+    _layouts.frame =
+        createBindGroupLayout(device, std::array{uniformEntry(0, kVertex | kFragment, sizeof(gpu::CameraUniforms), true),
+                                                 uniformEntry(1, kFragment, sizeof(gfx::LightingUBO), true)});
     _layouts.material = createBindGroupLayout(
         device, std::array{uniformEntry(0, kFragment, sizeof(gfx::MaterialUniforms), false), textureEntry(1, kFragment),
                            samplerEntry(2, kFragment), textureEntry(3, kFragment), samplerEntry(4, kFragment),
                            textureEntry(5, kFragment), samplerEntry(6, kFragment), textureEntry(7, kFragment),
                            samplerEntry(8, kFragment)});
+    _layouts.instances =
+        createBindGroupLayout(device, std::array{storageEntry(0, kVertex, WGPUBufferBindingType_ReadOnlyStorage)});
     _layouts.batch = createBindGroupLayout(device, std::array{uniformEntry(0, kVertex, sizeof(glm::mat4), true)});
     _layouts.texture =
         createBindGroupLayout(device, std::array{textureEntry(0, kFragment), samplerEntry(1, kFragment)});
 
     _sceneLayout = createPipelineLayout(
-        device, std::array{_layouts.frame.get(), _layouts.instances.get(), _layouts.material.get()});
+        device, std::array{_layouts.frame.get(), _layouts.material.get(), _layouts.instances.get()});
     _batchLayout = createPipelineLayout(device, std::array{_layouts.batch.get(), _layouts.texture.get()});
 
-    _shaders = _compile(wgpu_pbr_wgsl, wgpu_shader3d_wgsl, wgpu_batch_wgsl);
+    _shaders = _compile({scene_webgpu, batch_webgpu});
     if (!_shaders.scene || !_shaders.batch)
         throw AuraException("WebGPU: the built-in shaders do not compile on this device");
 }
 
-WgpuPipelines::Shaders WgpuPipelines::_compile(std::string_view pbr, std::string_view scene,
-                                               std::string_view batch) const
+WgpuPipelines::Modules WgpuPipelines::_compile(const gpu::EngineShaders &shaders) const
 {
-    return {_device.createShader("wgpu_shader3d.wgsl", std::string{pbr}.append(scene)),
-            _device.createShader("wgpu_batch.wgsl", batch)};
+    return {_device.createShader("scene_webgpu.wgsl", shaders.scene.wgsl),
+            _device.createShader("batch_webgpu.wgsl", shaders.batch.wgsl)};
 }
 
-WgpuPipelines::Set WgpuPipelines::_build(const Shaders &shaders, const PassFormats &formats) const
+WgpuPipelines::Set WgpuPipelines::_build(const Modules &modules, const PassFormats &formats) const
 {
-    //! A depth-only pass has nothing for a fragment shader to write.
-    const bool coloured = formats.colour != WGPUTextureFormat_Undefined;
-    PipelineRecipe scene;
-    scene.label = "Aura3D scene";
-    scene.layout = _sceneLayout.get();
-    scene.vertex = shaders.scene.get();
-    scene.fragment = coloured ? shaders.scene.get() : nullptr;
-    scene.state = PipelineState::DepthTest | PipelineState::DepthWrite | PipelineState::CullBackFaces;
-
-    PipelineRecipe batch;
-    batch.label = "Aura3D batch";
-    batch.layout = _batchLayout.get();
-    batch.vertex = shaders.batch.get();
-    batch.fragment = coloured ? shaders.batch.get() : nullptr;
-    batch.input = VertexLayout::Batch;
-    batch.state = PipelineState::DepthTest | PipelineState::AlphaBlend;
-    batch.depthCompare = WGPUCompareFunction_LessEqual;
-    return {createRenderPipeline(_device, scene, formats), createRenderPipeline(_device, batch, formats)};
+    const auto build = [&](const char *label, WGPUPipelineLayout layout, WGPUShaderModule shader,
+                           const gpu::DrawState &state)
+    {
+        PipelineRecipe recipe{.label = label, .layout = layout, .vertex = shader, .fragment = shader, .draw = state};
+        //! A depth-only pass has nothing for a fragment shader to write.
+        if (formats.colour == WGPUTextureFormat_Undefined)
+            recipe.fragment = nullptr;
+        return createRenderPipeline(_device, recipe, formats);
+    };
+    return {build("Aura3D scene", _sceneLayout.get(), modules.scene.get(), gpu::kSceneState),
+            build("Aura3D batch", _batchLayout.get(), modules.batch.get(), gpu::kBatchState)};
 }
 
 const WgpuPipelines::Set *WgpuPipelines::find(const PassFormats &formats)
 {
-    auto made = std::ranges::find(_sets, formats, &std::pair<PassFormats, Set>::first);
-    if (made == _sets.end())
-    {
-        _sets.emplace_back(formats, _build(_shaders, formats));
-        made = std::prev(_sets.end());
-    }
-    return made->second.scene && made->second.batch ? &made->second : nullptr;
+    const Set *made = _sets.find(formats);
+    if (!made)
+        made = &_sets.add(formats, _build(_shaders, formats));
+    return made->scene && made->batch ? made : nullptr;
 }
 
-bool WgpuPipelines::reload(const std::filesystem::path &directory)
+bool WgpuPipelines::reload(const gpu::EngineShaders &shaders)
 {
-    const auto read = [&](const char *name)
-    {
-        const std::filesystem::path path = directory / name;
-        const auto bytes = readFileBytes(path);
-        if (!bytes)
-            INK_ERROR << "WebGPU: cannot read " << path.string();
-        return bytes ? std::string(reinterpret_cast<const char *>(bytes->data()), bytes->size()) : std::string{};
-    };
-    const std::string pbr = read("wgpu_pbr.wgsl"), scene = read("wgpu_shader3d.wgsl"), batch = read("wgpu_batch.wgsl");
-    if (pbr.empty() || scene.empty() || batch.empty())
-        return false;
-
     //! Everything is built before anything running is replaced.
-    Shaders shaders = _compile(pbr, scene, batch);
-    if (!shaders.scene || !shaders.batch)
+    Modules modules = _compile(shaders);
+    if (!modules.scene || !modules.batch)
         return false;
-    std::deque<std::pair<PassFormats, Set>> sets;
-    for (const auto &[formats, running] : _sets)
-    {
-        Set &built = sets.emplace_back(formats, _build(shaders, formats)).second;
-        if (!built.scene || !built.batch)
+    gpu::PerPass<PassFormats, Set> sets;
+    for (const auto &[formats, running] : _sets.entries())
+        if (const Set &built = sets.add(formats, _build(modules, formats)); !built.scene || !built.batch)
             return false;
-    }
-    _shaders = std::move(shaders);
+    _shaders = std::move(modules);
     _sets = std::move(sets);
     return true;
 }

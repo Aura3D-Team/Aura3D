@@ -106,25 +106,6 @@ class VkDeviceManager
         return _bufferDeviceAddressSupported;
     }
 
-    /**
-     * @brief Number of texture slots the bindless table may actually declare
-     *        on this device.
-     *
-     * kDesiredBindlessTextures clamped by every update-after-bind limit a
-     * combined-image-sampler array consumes. This is the *only* correct size
-     * to build the descriptor set layout, size the descriptor pool, or bounds
-     * check a texture index against -- using the unclamped constant instead
-     * fails at vkCreateDescriptorSetLayout on any device whose limits are
-     * lower than it (mobile drivers, in practice).
-     *
-     * Guaranteed >= kMinBindlessTextures: a device that cannot host even
-     * that is rejected at selection time.
-     */
-    [[nodiscard]] u32 maxBindlessTextures() const
-    {
-        return _maxBindlessTextures;
-    }
-
     //! The anisotropy a sampler may ask for: the device limit, or 1 when samplerAnisotropy is unsupported.
     [[nodiscard]] f32 maxSamplerAnisotropy() const noexcept;
 
@@ -139,7 +120,6 @@ class VkDeviceManager
     VkPhysicalDeviceProperties _deviceProperties; ///< Store best physical device properties
     VkPhysicalDeviceFeatures _deviceFeatures;     ///< Store best physical device features
     bool _bufferDeviceAddressSupported = false;   ///< See supportsBufferDeviceAddress()
-    u32 _maxBindlessTextures = 0;                 ///< See maxBindlessTextures()
     f32 _maxSamplerAnisotropy = 1.0f;             ///< See maxSamplerAnisotropy()
     u32 _physicaldeviceCount;                     ///< Number of available physical devices
 
@@ -165,18 +145,6 @@ class VkDeviceManager
      * @return VkResult Result format for vulkan error code.
      */
     VkResult _checkDeviceExtensionSupport(std::vector<const char *> exts) const;
-
-    /**
-     * @brief Resolves maxBindlessTextures() against the selected device's
-     *        update-after-bind descriptor limits.
-     *
-     * Called once from _setBestDevice(), after the physical device is chosen
-     * and its descriptor-indexing feature support confirmed.
-     *
-     * @return The clamped slot count, always >= kMinBindlessTextures.
-     * @throws AuraException if the device's limits cannot host even that.
-     */
-    [[nodiscard]] u32 _queryMaxBindlessTextures() const;
 };
 
 } // namespace vk

@@ -1,4 +1,3 @@
-#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -7,143 +6,84 @@
 #include <vector>
 
 #include "TestUtils.h"
+#include "aura/Renderer/Shader.h"
 
 #ifdef AURA_HAS_VULKAN
-#include "aura/Renderer/Vulkan/VkAura/EmbeddedSpirv.h"
-#include "aura/Renderer/Vulkan/VkAura/VkShader/ShaderSpirvExtractor.h"
+#include "aura/Renderer/Vulkan/VkAura/VulkanShaders.h"
 #endif
-
 #ifdef AURA_HAS_WEBGPU
-#include "aura/Renderer/WebGPU/WgpuAura/EmbeddedWgsl.h"
+#include "aura/Renderer/WebGPU/WgpuAura/WebGpuShaders.h"
 #endif
 
 using namespace aura3d;
 
-// Covers only the parts of each backend's shader-loading path that don't
-// need a live device, so this suite runs on any CI runner with no GPU:
-// Vulkan's SPIR-V byte-file reading plus the embedded SPIR-V modules, and the
-// embedded WGSL. Actual shader-module compilation needs a real device and is
-// exercised by benchmark_runtime.
+// What cmake/Shaders.cmake embeds and what ShaderFile reads, neither of which needs a device. Whether a driver takes
+// them is for benchmark_runtime.
 
 namespace
 {
 
-std::filesystem::path scratchPath(const std::string &name)
+void writeFile(const std::filesystem::path &path, std::string_view bytes)
 {
-    return std::filesystem::temp_directory_path() / ("aura_test_shader_loader_" + name);
+    std::ofstream(path, std::ios::binary) << bytes;
 }
 
-void writeFile(const std::filesystem::path &path, const std::string &content)
+void testShaderFile()
 {
-    std::ofstream file(path, std::ios::binary);
-    file << content;
-}
-
-void writeFile(const std::filesystem::path &path, const std::vector<char> &bytes)
-{
-    std::ofstream file(path, std::ios::binary);
-    file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-}
-
-#ifdef AURA_HAS_VULKAN
-void test_vk_spirv_extractor()
-{
-    const std::vector<char> fakeSpirv = {'\x03', '\x02', '\x23', '\x07', 'x', 'y', 'z', 'w'};
-
-    const auto vertPath = scratchPath("shader_vert.spv");
-    const auto fragPath = scratchPath("shader_frag.spv");
-    writeFile(vertPath, fakeSpirv);
-    writeFile(fragPath, fakeSpirv);
-
-    vk::ShaderSpirvExtractor extractor;
-
-    extractor.readVertFile(vertPath.string());
-    AURA_CHECK(extractor.getVertByteCode() == fakeSpirv,
-               "ShaderSpirvExtractor::readVertFile: byte content round-trips exactly");
-
-    extractor.readFragFile(fragPath.string());
-    AURA_CHECK(extractor.getFragByteCode() == fakeSpirv,
-               "ShaderSpirvExtractor::readFragFile: byte content round-trips exactly");
-
-    std::filesystem::remove(vertPath);
-    std::filesystem::remove(fragPath);
-
-    // Wrong extension is rejected before the file is even opened.
-    AURA_CHECK_THROWS(extractor.readVertFile(scratchPath("shader.txt").string()), std::invalid_argument,
-                      "ShaderSpirvExtractor::readVertFile: rejects a non-'vert.spv' filename");
-    AURA_CHECK_THROWS(extractor.readFragFile(scratchPath("shader.txt").string()), std::invalid_argument,
-                      "ShaderSpirvExtractor::readFragFile: rejects a non-'frag.spv' filename");
-
-    // Right extension, but the file doesn't exist.
-    AURA_CHECK_THROWS(extractor.readVertFile(scratchPath("missing_vert.spv").string()), std::runtime_error,
-                      "ShaderSpirvExtractor::readVertFile: throws runtime_error for a missing file");
-    AURA_CHECK_THROWS(extractor.readFragFile(scratchPath("missing_frag.spv").string()), std::runtime_error,
-                      "ShaderSpirvExtractor::readFragFile: throws runtime_error for a missing file");
-}
-
-void test_embedded_spirv_well_formed()
-{
-    // EmbeddedSpirv.h is generated at build time (cmake/EmbedShaders.cmake), so
-    // it cannot go stale; this guards the generator itself. Every embedded
-    // module must be structurally valid SPIR-V: correct magic number, and a
-    // length that's a whole number of 32-bit words.
-    constexpr std::uint32_t kSpirvMagic = 0x07230203u;
-
-    auto checkModule = [](const unsigned char *data, unsigned int len, const std::string &name)
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "aura_test_shader_loader";
+    const auto beside = [&](const char *extension)
     {
-        AURA_CHECK(len >= 20, name + ": embedded module is at least as long as a SPIR-V header");
-        AURA_CHECK(len % 4 == 0, name + ": embedded module length is a whole number of 32-bit words");
-
-        std::uint32_t magic = 0;
-        if (len >= 4)
-        {
-            magic = static_cast<std::uint32_t>(data[0]) | (static_cast<std::uint32_t>(data[1]) << 8) |
-                    (static_cast<std::uint32_t>(data[2]) << 16) | (static_cast<std::uint32_t>(data[3]) << 24);
-        }
-        AURA_CHECK(magic == kSpirvMagic, name + ": starts with the SPIR-V magic number");
+        return std::filesystem::path(path.string() + extension);
     };
-
-    checkModule(vk::vk_batch_vert, vk::vk_batch_vert_len, "EmbeddedSpirv.h: vk_batch_vert");
-    checkModule(vk::vk_batch_frag, vk::vk_batch_frag_len, "EmbeddedSpirv.h: vk_batch_frag");
-    checkModule(vk::vk_shader3d_vert, vk::vk_shader3d_vert_len, "EmbeddedSpirv.h: vk_shader3d_vert");
-    checkModule(vk::vk_shader3d_frag, vk::vk_shader3d_frag_len, "EmbeddedSpirv.h: vk_shader3d_frag");
-}
-#endif // AURA_HAS_VULKAN
-
-#ifdef AURA_HAS_WEBGPU
-void test_embedded_wgsl_has_entry_points()
-{
-    // Guards the generator: a source cut short or left out would only fail once a device compiles it.
-    const auto has = [](std::string_view source, std::string_view what)
+    const auto clean = [&]
     {
-        return source.find(what) != std::string_view::npos && source.ends_with("}\n");
+        std::filesystem::remove(beside(".wgsl"));
+        std::filesystem::remove(beside(".spv"));
     };
-    AURA_CHECK(has(webgpu::wgpu_shader3d_wgsl, "fn vs_main") && has(webgpu::wgpu_shader3d_wgsl, "fn fs_main"),
-               "EmbeddedWgsl.h: wgpu_shader3d has both stages");
-    AURA_CHECK(has(webgpu::wgpu_batch_wgsl, "fn vs_main") && has(webgpu::wgpu_batch_wgsl, "fn fs_main"),
-               "EmbeddedWgsl.h: wgpu_batch has both stages");
-    AURA_CHECK(has(webgpu::wgpu_mipmap_wgsl, "fn vs_main") && has(webgpu::wgpu_mipmap_wgsl, "fn fs_main"),
-               "EmbeddedWgsl.h: wgpu_mipmap has both stages");
-    AURA_CHECK(!has(webgpu::wgpu_pbr_wgsl, "@fragment"), "EmbeddedWgsl.h: wgpu_pbr is a library, with no stage");
+    clean();
+    AURA_CHECK(!ShaderFile::load(path), "ShaderFile: nothing to read is an error, not an empty shader");
+
+    constexpr std::string_view kSource = "@compute @workgroup_size(1) fn main() {}\n";
+    writeFile(beside(".wgsl"), kSource);
+    const auto source = ShaderFile::load(path);
+    AURA_CHECK(source && source->shader().wgsl == kSource && source->shader().spirv.empty(),
+               "ShaderFile: the source alone is enough for WebGPU");
+
+    const std::vector<u32> module{0x07230203u, 0x00010600u, 0u, 1u, 0u};
+    const std::string_view bytes{reinterpret_cast<const char *>(module.data()), module.size() * sizeof(u32)};
+    writeFile(beside(".spv"), bytes);
+    const auto both = ShaderFile::load(path);
+    AURA_CHECK(both && both->shader().wgsl == kSource && std::ranges::equal(both->shader().spirv, module),
+               "ShaderFile: the module beside the source is read word for word");
+
+    writeFile(beside(".spv"), bytes.substr(0, bytes.size() - 1));
+    AURA_CHECK(!ShaderFile::load(path), "ShaderFile: half a word of SPIR-V is rejected");
+    writeFile(beside(".spv"), "not a shader module!");
+    AURA_CHECK(!ShaderFile::load(path), "ShaderFile: a file without SPIR-V's magic number is rejected");
+    clean();
 }
-#endif // AURA_HAS_WEBGPU
+
+[[maybe_unused]] void checkStages(const Shader &shader, const std::string &name)
+{
+    AURA_CHECK(shader.wgsl.find("fn vs_main") != std::string_view::npos &&
+                   shader.wgsl.find("fn fs_main") != std::string_view::npos,
+               name + ": the composed source has both stages");
+    AURA_CHECK(shader.wgsl.find("\n// #include \"") == std::string_view::npos, name + ": no include is left unexpanded");
+}
 
 } // namespace
 
 int main()
 {
-#ifdef AURA_HAS_WEBGPU
-    test_embedded_wgsl_has_entry_points();
-#else
-    std::cout << "[SKIP] WebGPU backend not enabled; skipping the embedded WGSL\n";
-#endif
-
+    testShaderFile();
 #ifdef AURA_HAS_VULKAN
-    test_vk_spirv_extractor();
-    test_embedded_spirv_well_formed();
-#else
-    std::cout << "[SKIP] Vulkan backend not enabled; skipping VkShader tests\n";
+    AURA_CHECK(isSpirv(vk::scene_vulkan.spirv), "VulkanShaders.h: scene_vulkan is SPIR-V");
+    AURA_CHECK(isSpirv(vk::batch_vulkan.spirv), "VulkanShaders.h: batch_vulkan is SPIR-V");
 #endif
-
+#ifdef AURA_HAS_WEBGPU
+    checkStages(webgpu::scene_webgpu, "WebGpuShaders.h: scene_webgpu");
+    checkStages(webgpu::batch_webgpu, "WebGpuShaders.h: batch_webgpu");
+    checkStages(webgpu::mipmap, "WebGpuShaders.h: mipmap");
+#endif
     AURA_TEST_MAIN_RETURN();
 }

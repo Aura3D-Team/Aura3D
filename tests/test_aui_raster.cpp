@@ -53,34 +53,24 @@ class CaptureRenderer final : public IRenderer
     }
     usize sceneBatches = 0;
 
-    TextureHandle createDynamicTexture(u32 width, u32 height) override
+    TextureHandle createTexture(const TextureDesc &desc, std::span<const std::byte> pixels) override
     {
         const auto handle = ++_next;
-        textures.emplace(handle, Texture{width, height, std::vector<u8>(usize(width) * height * 4)});
+        Texture &texture = textures[handle];
+        texture = {desc.width, desc.height, {}, desc.format == TextureFormat::Coverage8};
+        texture.rgba.resize(usize(desc.width) * desc.height * bytesPerTexel(desc.format));
+        if (!pixels.empty())
+            updateTextureRegion(handle, 0, 0, desc.width, desc.height, reinterpret_cast<const u8 *>(pixels.data()));
         return handle;
     }
 
-    void updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *rgba) override
+    void updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *pixels) override
     {
         auto &texture = textures.at(handle);
+        const usize texel = texture.coverageOnly ? 1 : 4;
         for (u32 row = 0; row < height; ++row)
-            std::copy_n(rgba + usize(row) * width * 4, usize(width) * 4,
-                        texture.rgba.data() + (usize(y + row) * texture.width + x) * 4);
-    }
-
-    TextureHandle createCoverageTexture(u32 width, u32 height) override
-    {
-        const auto handle = ++_next;
-        textures.emplace(handle, Texture{width, height, std::vector<u8>(usize(width) * height), true});
-        return handle;
-    }
-
-    void updateCoverageTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height,
-                                     const u8 *coverage) override
-    {
-        auto &texture = textures.at(handle);
-        for (u32 row = 0; row < height; ++row)
-            std::copy_n(coverage + usize(row) * width, width, texture.rgba.data() + usize(y + row) * texture.width + x);
+            std::copy_n(pixels + usize(row) * width * texel, width * texel,
+                        texture.rgba.data() + (usize(y + row) * texture.width + x) * texel);
     }
 
     [[nodiscard]] glm::vec4 sample(const Texture &texture, glm::vec2 uv) const
@@ -144,15 +134,6 @@ class CaptureRenderer final : public IRenderer
     void setTransform(const gfx::TransformUBO &) override
     {
     }
-    void bindVertexBuffer(VertexBufferHandle) override
-    {
-    }
-    void bindIndexBuffer(IndexBufferHandle) override
-    {
-    }
-    void bindTexture(TextureHandle) override
-    {
-    }
     void drawIndexed(u32, u32) override
     {
     }
@@ -165,14 +146,6 @@ class CaptureRenderer final : public IRenderer
     wma::IWindowManager *getWindowManager() override
     {
         return nullptr;
-    }
-    TextureHandle createSolidColorTexture(u8, u8, u8, u8) override
-    {
-        return {};
-    }
-    TextureHandle createTextureFromPixels(const u8 *, u32, u32) override
-    {
-        return {};
     }
     void initialize(AuraSettings *, const JobSystem *) override
     {

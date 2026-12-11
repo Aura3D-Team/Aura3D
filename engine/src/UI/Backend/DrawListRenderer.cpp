@@ -73,9 +73,8 @@ void DrawListRenderer::_syncPages(bool upload)
             continue;
 
         if (const auto pending = atlas->takeUpload(texture->revision))
-            _renderer->updateCoverageTextureRegion(texture->texture, pending->region.x, pending->region.y,
-                                                   pending->region.width, pending->region.height,
-                                                   pending->coverage.data());
+            _renderer->updateTextureRegion(texture->texture, pending->region.x, pending->region.y,
+                                           pending->region.width, pending->region.height, pending->coverage.data());
     }
 }
 
