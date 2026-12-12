@@ -126,7 +126,8 @@ cmake --build . -j$(nproc)
 | `AURA_NATIVE_OPTIMIZE` | `OFF` | `-march=native`; the `linux-release` preset turns it on. Machine-local builds only |
 | `AURA_CPU_LEVEL` | empty | x86-64 level for builds you ship, e.g. `x86-64-v2` |
 | `AURA_STATIC_RUNTIME` | `OFF` | Link libstdc++ and libgcc statically (Linux, GCC) |
-| `AURA_VULKAN_DYNAMIC_LOADER` | `ON` | Linux: open libvulkan at run time, so a missing loader falls back to another backend |
+| `AURA_VULKAN_DYNAMIC_LOADER` | `ON` | Linux and Android: open libvulkan at run time, so a missing loader falls back to another backend |
+| `AURA_SANITIZE` | empty | `-fsanitize=` list for desktop GCC/Clang: `thread`, or `address,undefined`; see the `linux-tsan` and `linux-asan` presets and [docs/code-quality.md](docs/code-quality.md#sanitizers) |
 | `AURA_WASM_ASYNCIFY` | `OFF` | Emscripten Asyncify (only if the app ever blocks synchronously) |
 | `AURA_PROFILE_FRAME` | `OFF` | Per-phase frame timing, logged periodically |
 | `AURA_ENABLE_DEBUG_MODE` | `OFF` | CPU/GPU allocation tracking + JSON benchmark report ([docs](docs/13-debug-benchmark-mode.md)); implies `AURA_PROFILE_FRAME` |

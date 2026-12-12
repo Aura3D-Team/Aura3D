@@ -13,6 +13,7 @@
 #include <new>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifdef _WIN32
@@ -22,8 +23,16 @@
 using namespace aura3d;
 using Clock = std::chrono::steady_clock;
 
-#ifndef AURA_ENABLE_DEBUG_MODE
-// Debug-mode builds count through the engine's own hooks; otherwise these feed the same tracker.
+// Debug-mode builds count through the engine's own hooks; otherwise these feed the same tracker. Not under a sanitizer,
+// which replaces operator new and delete itself: ours would free with free() what a library allocated through its
+// operator new. https://github.com/google/sanitizers/wiki/AddressSanitizerAllocatorMismatch
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define AURA_BENCH_COUNTS_ALLOCATIONS 0
+#else
+#define AURA_BENCH_COUNTS_ALLOCATIONS 1
+#endif
+
+#if !defined(AURA_ENABLE_DEBUG_MODE) && AURA_BENCH_COUNTS_ALLOCATIONS
 namespace
 {
 void *allocate(std::size_t n)
@@ -125,7 +134,7 @@ constexpr std::array<Tier, 5> kTiers{
 
 struct Sample
 {
-    double avgFps, avgFrameMs, p95Ms, p99Ms, low1Fps, frames, allocsPerFrame, bytesPerFrame;
+    double avgFps, avgFrameMs, p95Ms, p99Ms, low1Fps, frames, allocsPerFrame, bytesPerFrame, recordMs;
 };
 
 double round2(double v)
@@ -192,6 +201,10 @@ int main(int argc, char **argv)
     // AURA_BENCH_API=webgpu|software measures drawQuads()'s other paths.
     if (const char *api = std::getenv("AURA_BENCH_API"))
         config.set(setting::rendererApi, std::string{api});
+    //! AURA_BENCH_PATH=expanded draws through IRenderer's drawBatch() fallback instead of the backend's instanced
+    //! quads, to measure what the instanced path saves.
+    const char *path = std::getenv("AURA_BENCH_PATH");
+    const bool expanded = path && std::string_view{path} == "expanded";
     wma::WindowBackend backend{};
     if (const char *window = std::getenv("AURA_BENCH_WINDOW"); window && WindowBackendFromString(window, backend))
         config.set(setting::windowBackend, backend);
@@ -208,6 +221,9 @@ int main(int argc, char **argv)
     Clock::time_point stepStart{}, last = Clock::now();
     int warmupFrames = 0;
     double measured = 0.0;
+    //! Time from the open pass to its end: filling the quads and recording them. Unlike the frame time it leaves out
+    //! acquiring and presenting, which a slow present path (a virtual display, a compositor) can dominate.
+    double recorded = 0.0;
     AllocationStats allocStart{};
 
     renderer.run(
@@ -223,15 +239,19 @@ int main(int argc, char **argv)
                 //! Nothing was drawn (hidden window, swapchain rebuild): the round starts over.
                 samples.clear();
                 measured = 0.0;
+                recorded = 0.0;
                 stepStarted = false;
                 warmupFrames = 0;
                 last = Clock::now();
                 return;
             }
+            const Clock::time_point recordStart = Clock::now();
             //! Written straight into the renderer's ring, as Redixel's draw_rect fills its queue.
             const u32 color = gfx::packColor({0.9f, 0.4f, 0.2f, 1.0f});
             const u32 size = gfx::packSize(glm::vec2{kCell - 2.0f});
-            const std::span<gfx::Quad> out = renderer.allocateQuads(static_cast<std::size_t>(quads));
+            const std::span<gfx::Quad> out = expanded
+                                                 ? renderer.IRenderer::allocateQuads(static_cast<std::size_t>(quads))
+                                                 : renderer.allocateQuads(static_cast<std::size_t>(quads));
             for (int i = 0; i < quads; ++i)
             {
                 const int col = i % kCols;
@@ -239,8 +259,12 @@ int main(int argc, char **argv)
                 out[static_cast<std::size_t>(i)] = {
                     {static_cast<float>(col) * kCell, static_cast<float>(row) * kCell}, size, color};
             }
-            renderer.drawQuads(out, {});
+            if (expanded)
+                renderer.IRenderer::drawQuads(out, {});
+            else
+                renderer.drawQuads(out, {});
             renderer.endRenderPass();
+            const double recordS = std::chrono::duration<double>(Clock::now() - recordStart).count();
 
             const Clock::time_point now = Clock::now();
             const double delta = std::chrono::duration<double>(now - last).count();
@@ -259,6 +283,7 @@ int main(int argc, char **argv)
                     allocStart = AllocationTracker::get().snapshot();
                 samples.push_back(delta);
                 measured += delta;
+                recorded += recordS;
                 if (measured >= kMeasureS)
                 {
                     const double frames = static_cast<double>(samples.size());
@@ -267,9 +292,11 @@ int main(int argc, char **argv)
                         {frames / measured, measured / frames * 1000.0, percentileMs(samples, 0.95),
                          percentileMs(samples, 0.99), low1pctFps(samples), frames,
                          static_cast<double>(allocs.allocationCount - allocStart.allocationCount) / frames,
-                         static_cast<double>(allocs.totalAllocatedBytes - allocStart.totalAllocatedBytes) / frames});
+                         static_cast<double>(allocs.totalAllocatedBytes - allocStart.totalAllocatedBytes) / frames,
+                         recorded / frames * 1000.0});
                     samples.clear();
                     measured = 0.0;
+                    recorded = 0.0;
                     stepStarted = false;
                     warmupFrames = 0;
                     if (++step >= schedule.size())
@@ -305,19 +332,20 @@ int main(int argc, char **argv)
         for (const Sample &x : s)
             lo = std::min(lo, x.avgFps), hi = std::max(hi, x.avgFps);
         const double med = field(&Sample::avgFps);
-        std::fprintf(
-            f,
-            "%s    {\"scene\": \"%s\", \"rounds\": %zu, \"median_fps\": \"%.2f\", \"fps_min\": \"%.2f\", "
-            "\"fps_max\": \"%.2f\", \"spread_pct\": \"%.1f\", \"median_low_1pct_fps\": \"%.2f\", "
-            "\"median_frame_ms\": \"%.3f\", \"median_p95_frame_ms\": \"%.3f\", \"median_p99_frame_ms\": "
-            "\"%.3f\", \"median_frames\": %.1f, \"allocs_per_frame\": \"%.2f\", \"bytes_per_frame\": \"%.2f\"}",
-            first ? "" : ",\n", kTiers[t].scene, s.size(), round2(med), round2(lo), round2(hi), (hi - lo) / med * 100.0,
-            round2(field(&Sample::low1Fps)), round3(field(&Sample::avgFrameMs)), round3(field(&Sample::p95Ms)),
-            round3(field(&Sample::p99Ms)), field(&Sample::frames), round2(field(&Sample::allocsPerFrame)),
-            round2(field(&Sample::bytesPerFrame)));
+        std::fprintf(f,
+                     "%s    {\"scene\": \"%s\", \"rounds\": %zu, \"median_fps\": \"%.2f\", \"fps_min\": \"%.2f\", "
+                     "\"fps_max\": \"%.2f\", \"spread_pct\": \"%.1f\", \"median_low_1pct_fps\": \"%.2f\", "
+                     "\"median_frame_ms\": \"%.3f\", \"median_p95_frame_ms\": \"%.3f\", \"median_p99_frame_ms\": "
+                     "\"%.3f\", \"median_frames\": %.1f, \"allocs_per_frame\": \"%.2f\", \"bytes_per_frame\": "
+                     "\"%.2f\", \"median_record_ms\": \"%.3f\"}",
+                     first ? "" : ",\n", kTiers[t].scene, s.size(), round2(med), round2(lo), round2(hi),
+                     (hi - lo) / med * 100.0, round2(field(&Sample::low1Fps)), round3(field(&Sample::avgFrameMs)),
+                     round3(field(&Sample::p95Ms)), round3(field(&Sample::p99Ms)), field(&Sample::frames),
+                     round2(field(&Sample::allocsPerFrame)), round2(field(&Sample::bytesPerFrame)),
+                     round3(field(&Sample::recordMs)));
         first = false;
-        std::printf("%s: %.2f fps median (range %.2f-%.2f, 1%% low %.2f)\n", kTiers[t].scene, med, lo, hi,
-                    field(&Sample::low1Fps));
+        std::printf("%s: %.2f fps median (range %.2f-%.2f, 1%% low %.2f), %.3f ms recording\n", kTiers[t].scene, med,
+                    lo, hi, field(&Sample::low1Fps), field(&Sample::recordMs));
     }
     std::fprintf(f, "\n  ]\n}\n");
     std::fclose(f);

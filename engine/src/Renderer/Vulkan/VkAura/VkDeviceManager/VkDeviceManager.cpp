@@ -16,20 +16,8 @@ namespace vk
 namespace
 {
 
-/**
- * @brief The first thing this backend cannot do without that @p device lacks, or an empty string.
- *
- * Checked while devices are compared, so a capable GPU is found behind an older one, and a machine with none falls
- * through to the next backend with a message that says why. In order:
- *  - Vulkan 1.3, with dynamicRendering and synchronization2, which every 1.3 driver must support:
- *    https://docs.vulkan.org/spec/latest/chapters/features.html#features-requirements
- *  - timelineSemaphore (required since 1.2), what VkTimelineQueue is.
- *  - What VkBindlessTable is made of: partiallyBound, since most slots hold no texture yet;
- *    sampledImageUpdateAfterBind, since a new texture is written while recorded command buffers reference the table;
- *    shaderSampledImageArrayDynamicIndexing, since a draw's index comes from its push constants; and room for the
- *    table, of which the specification promises a hundred times as much wherever it promises the features.
- *    https://docs.vulkan.org/samples/latest/samples/extensions/descriptor_indexing/README.html
- */
+//! Whether @p device offers every extension in @p wanted.
+//! https://docs.vulkan.org/spec/latest/chapters/extensions.html#vkEnumerateDeviceExtensionProperties
 [[nodiscard]] bool hasExtensions(VkPhysicalDevice device, const std::vector<const char *> &wanted)
 {
     u32 count = 0;
@@ -42,6 +30,22 @@ namespace
     return missing.empty();
 }
 
+/**
+ * @brief The first thing this backend cannot do without that @p device lacks, or an empty string.
+ *
+ * Checked while devices are compared, so a capable GPU is found behind an older one, and a machine with none falls
+ * through to the next backend with a message that says why. In order:
+ *  - VK_KHR_swapchain, and a queue family that draws, computes and presents to the window's surface:
+ *    https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html#vkGetPhysicalDeviceSurfaceSupportKHR
+ *  - Vulkan 1.3, with dynamicRendering and synchronization2, which every 1.3 driver must support:
+ *    https://docs.vulkan.org/spec/latest/chapters/features.html#features-requirements
+ *  - timelineSemaphore (required since 1.2), what VkTimelineQueue is.
+ *  - What VkBindlessTable is made of: partiallyBound, since most slots hold no texture yet;
+ *    sampledImageUpdateAfterBind, since a new texture is written while recorded command buffers reference the table;
+ *    shaderSampledImageArrayDynamicIndexing, since a draw's index comes from its push constants; and room for the
+ *    table, of which the specification promises a hundred times as much wherever it promises the features.
+ *    https://docs.vulkan.org/samples/latest/samples/extensions/descriptor_indexing/README.html
+ */
 [[nodiscard]] std::string missingRequirement(VkPhysicalDevice device, const VkDeviceData &wanted)
 {
     //! Checked here rather than after the choice, so that a GPU that cannot show the window (one of two in a laptop) is

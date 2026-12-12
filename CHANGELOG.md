@@ -15,6 +15,9 @@ WebGPU replaces the OpenGL and Metal backends, and the Vulkan backend moves to V
 - `IRenderer::drawQuads(quads, texture, space)` and `gfx::Quad`: rectangles and sprites as 24-byte instances, against the 168 bytes `drawBatch()` spends on a quad. Vulkan and WebGPU draw each as an instanced four-vertex strip; the software backend expands them into a `drawBatch()`, as `gfx::expandQuads()`. `gfx::packColor()` stores a linear colour as sRGB8, `gfx::packSize()` a size as two f16, `gfx::packUv()` a texture rectangle with every texel edge of a power-of-two texture exact.
 - `IRenderer::allocateQuads(count)`: quads written straight into the frame's arena, which `drawQuads()` then draws without a copy.
 
+- `AURA_SANITIZE` (`thread`, or `address,undefined`) and the `linux-tsan` and `linux-asan` presets; see docs/code-quality.md#sanitizers.
+- `apps/Bench` reports `median_record_ms`, the time spent filling and recording the quads, which a slow present path does not hide. `AURA_BENCH_PATH=expanded` draws through the `drawBatch()` fallback for comparison.
+
 ### Changed
 
 - **Breaking:** the Vulkan backend needs Vulkan 1.3 with timeline semaphores and descriptor indexing. A GPU without them is passed over with a message, and the engine goes on to WebGPU.
@@ -43,6 +46,7 @@ WebGPU replaces the OpenGL and Metal backends, and the Vulkan backend moves to V
 
 ### Fixed
 
+- `AssetLoader::poll()`: a callback that threw dropped the callbacks finished with it, and `pending()` never reached zero again. They now wait for the next `poll()`.
 - `benchmark_runtime`'s checks wait for a window that is not ready for a frame, instead of skipping it.
 - `resizeRenderTarget()` inside a frame destroyed images the frame had recorded; it now returns false there.
 - `handleWindowChanges()` threw when the swapchain could not be rebuilt, rebuilt it under a frame being recorded, and built a zero-sized one for a minimized window. It now marks the surface lost, and waits for a frame between frames.

@@ -45,3 +45,38 @@ four-space indentation and 120 columns. The [lint configuration](../.clang-tidy)
 enables Clang analysis, bug-prone and performance checks; it preserves existing
 public enum layouts and omits heuristic parameter-order and unsafe-C-function
 checks. No lint fixes are applied automatically.
+
+## Sanitizers
+
+Two presets build the library, the apps and the tests with a sanitizer, at
+`RelWithDebInfo` and without LTO:
+
+```sh
+cmake --preset linux-tsan && cmake --build build/linux/tsan   # data races
+cmake --preset linux-asan && cmake --build build/linux/asan   # memory errors and undefined behaviour
+ctest --test-dir build/linux/tsan --output-on-failure
+```
+
+`AURA_SANITIZE` is PUBLIC, so every program that links Aura3D gets the runtime
+and its own code is instrumented too. libink and libwma are prebuilt without
+it: ThreadSanitizer still sees their mutexes, which it intercepts, but not a
+race inside them.
+
+ThreadSanitizer needs a memory layout that kernels with 32 bits of mmap ASLR
+entropy (Ubuntu 24.04 and later) do not give it. It then tries to restart the
+program without ASLR, which a container's default seccomp profile forbids, and
+stops with "encountered an incompatible memory layout but was unable to disable
+ASLR". On the host, either lower the entropy
+until the next reboot, or run one program without ASLR:
+
+```sh
+sudo sysctl vm.mmap_rnd_bits=28
+setarch "$(uname -m)" -R ./build/linux/tsan/tests/test_gpu_renderer
+```
+
+The GPU drivers and wgpu-native are not instrumented either: a report whose
+stack is entirely inside `libnvidia-*`, Mesa or `libwgpu_native` is in the
+driver, not Aura3D.
+[ThreadSanitizer](https://clang.llvm.org/docs/ThreadSanitizer.html),
+[AddressSanitizer](https://clang.llvm.org/docs/AddressSanitizer.html),
+[GCC instrumentation options](https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html).

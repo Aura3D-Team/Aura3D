@@ -47,6 +47,8 @@ set(AURA_CPU_LEVEL "" CACHE STRING "x86-64 microarchitecture level for Release b
 # system has. PUBLIC link options, i.e. every executable that links Aura3D gets it. It does not lower the glibc
 # floor: build in an old-glibc environment for that (ci/dist/Dockerfile).
 option(AURA_STATIC_RUNTIME "Link libstdc++ and libgcc statically (Linux, GCC)" OFF)
+# Comma-separated -fsanitize= list (thread, or address,undefined), for the linux-tsan / linux-asan presets. Empty: none.
+set(AURA_SANITIZE "" CACHE STRING "Sanitizers to build with: thread, or address,undefined")
 # Linux: open libvulkan with dlopen() instead of linking it, so a machine without a Vulkan loader falls back to
 # another backend instead of failing to start. Ignored on every other platform.
 option(AURA_VULKAN_DYNAMIC_LOADER "Open libvulkan at run time (Linux, Android)" ON)
@@ -369,6 +371,28 @@ endif()
 
 if(AURA_STATIC_RUNTIME AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(Aura3D PUBLIC -static-libstdc++ -static-libgcc)
+endif()
+
+################################################################################
+# Sanitizers
+################################################################################
+
+# PUBLIC: the runtime must be linked into every executable that links Aura3D, and a race between the engine and the
+# app's own threads is only seen when both are instrumented. "thread" cannot be combined with "address".
+# https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html#index-fsanitize_003dthread
+# https://clang.llvm.org/docs/ThreadSanitizer.html
+if(AURA_SANITIZE)
+    if(EMSCRIPTEN OR ANDROID OR MSVC)
+        message(FATAL_ERROR "AURA_SANITIZE is for desktop GCC/Clang builds")
+    endif()
+    if(AURA_SANITIZE MATCHES "thread" AND AURA_SANITIZE MATCHES "address")
+        message(FATAL_ERROR "AURA_SANITIZE: thread and address cannot be combined")
+    endif()
+    if(AURA_STATIC_RUNTIME)
+        message(FATAL_ERROR "AURA_SANITIZE needs the shared runtime: turn AURA_STATIC_RUNTIME off")
+    endif()
+    target_compile_options(Aura3D PUBLIC -fsanitize=${AURA_SANITIZE} -fno-omit-frame-pointer)
+    target_link_options(Aura3D PUBLIC -fsanitize=${AURA_SANITIZE})
 endif()
 
 ################################################################################

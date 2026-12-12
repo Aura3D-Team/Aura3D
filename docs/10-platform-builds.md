@@ -337,7 +337,7 @@ Enabling it costs both build time and runtime size.
 
 See the [top-level README](../README.md#cmake-options) for the full table
 (`AURA_ENABLE_VULKAN/WEBGPU/CPU`, `AURA_BUILD_SANDBOX/ORGLOGO/TESTS`,
-`AURA_ENABLE_LTO`, `AURA_NATIVE_OPTIMIZE`, `AURA_CPU_LEVEL`, `AURA_STATIC_RUNTIME`). `Platform.cmake` overrides the
+`AURA_ENABLE_LTO`, `AURA_NATIVE_OPTIMIZE`, `AURA_CPU_LEVEL`, `AURA_STATIC_RUNTIME`, `AURA_SANITIZE`). `Platform.cmake` overrides the
 backend and optimization flags per platform as described above — anything
 you pass explicitly for a disabled backend on Android/WASM is silently
 forced back off, not an error.
