@@ -47,9 +47,9 @@ struct PipelineRecipe
 
 /**
  * @class VkPipelines
- * @brief The engine's own two pipelines, the lit scene and the batch, for every kind of pass drawn so far.
+ * @brief The engine's own pipelines, the lit scene, the batch and its quads, for every kind of pass drawn so far.
  *
- * Both have one layout, so going from one to the other leaves every descriptor set bound:
+ * All have one layout, so going from one to another leaves every descriptor set bound:
  * https://docs.vulkan.org/spec/latest/chapters/descriptorsets.html#descriptorsets-compatibility
  */
 class VkPipelines
@@ -59,6 +59,12 @@ class VkPipelines
     {
         PipelineObject scene;
         PipelineObject batch;
+        PipelineObject quad; //!< The batch shader's vs_quad: drawQuads().
+
+        [[nodiscard]] bool complete() const noexcept
+        {
+            return scene && batch && quad;
+        }
     };
 
     /// @p bindless is VkBindlessTable's layout. @throws AuraException when the built-in shaders do not compile.

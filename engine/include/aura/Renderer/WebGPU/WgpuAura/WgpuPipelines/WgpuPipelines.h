@@ -32,7 +32,7 @@ struct PipelineRecipe
 
 /**
  * @class WgpuPipelines
- * @brief The engine's own two pipelines, the lit scene and the batch, for every kind of pass drawn so far.
+ * @brief The engine's own pipelines, the lit scene, the batch and its quads, for every kind of pass drawn so far.
  */
 class WgpuPipelines
 {
@@ -51,6 +51,12 @@ class WgpuPipelines
     {
         Ref<WGPURenderPipeline> scene;
         Ref<WGPURenderPipeline> batch;
+        Ref<WGPURenderPipeline> quad; //!< The batch shader's vs_quad: drawQuads().
+
+        [[nodiscard]] bool complete() const noexcept
+        {
+            return scene && batch && quad;
+        }
     };
 
     //! @throws AuraException when the built-in shaders do not compile on this device.

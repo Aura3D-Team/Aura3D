@@ -527,6 +527,18 @@ void IRenderer::drawMeshInstanced(MeshHandle mesh, MaterialHandle material, std:
     drawMeshes(_instanceItems);
 }
 
+void IRenderer::drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture, gfx::BatchSpace space)
+{
+    gfx::expandQuads(quads, _quadVertices, _quadIndices);
+    drawBatch(_quadVertices, _quadIndices, texture, space);
+}
+
+std::span<gfx::Quad> IRenderer::allocateQuads(usize count)
+{
+    _quadScratch.resize(count);
+    return _quadScratch;
+}
+
 Frustum IRenderer::viewFrustum() const noexcept
 {
     return Frustum::fromMatrix(_currentTransform.proj * _currentTransform.view, depthZeroToOne(getBackendType()));

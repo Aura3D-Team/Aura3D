@@ -18,6 +18,7 @@
 #include "aura/Core/AuraCore.h"
 #include "aura/Core/AuraSettings/AuraSettings.h"
 #include "aura/Core/Culling.h"
+#include "aura/Core/Quad.h"
 #include "aura/Core/Profiling/GpuTiming.h"
 #include "aura/Renderer/Compute.h"
 #include "aura/Renderer/Material.h"
@@ -393,6 +394,16 @@ class IRenderer
     virtual void drawBatch(std::span<const gfx::BatchVertex> vertices, std::span<const u32> indices,
                            TextureHandle texture, gfx::BatchSpace space = gfx::BatchSpace::Screen) = 0;
 
+    /// drawBatch() for rectangles, one instance each: same pipeline state, ordering and texture rules.
+    /// Backends without an instanced path expand the quads into a drawBatch().
+    virtual void drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture,
+                           gfx::BatchSpace space = gfx::BatchSpace::Screen);
+
+    /// Room for @p count quads, written in place and then passed to drawQuads(), which then skips its copy. Draw it before
+    /// the next allocateQuads(); write it front to back and never read it: it may be write-combined GPU memory.
+    /// https://docs.vulkan.org/spec/latest/chapters/memory.html#memory-device-hostaccess
+    [[nodiscard]] virtual std::span<gfx::Quad> allocateQuads(usize count);
+
     /// @}
 
     /// @name Drawing from bound state
@@ -542,6 +553,9 @@ class IRenderer
 
     std::vector<MeshRecord> _meshes;  //! Mesh registry; handle == index + 1
     std::vector<DrawItem> _instanceItems; //! drawMeshInstanced()'s scratch, kept so a frame does not allocate
+    std::vector<gfx::BatchVertex> _quadVertices; //! drawQuads()' fallback scratch, likewise
+    std::vector<u32> _quadIndices;
+    std::vector<gfx::Quad> _quadScratch; //! allocateQuads()' storage where the backend has none of its own
     std::vector<Material> _materials; //! Material registry; handle == index + 1
     std::vector<gfx::Light> _lights{gfx::Light{}, gfx::Light{.type = gfx::LightType::Ambient, .intensity = 0.15f}};
     //! The directional and punctual lights packed for a shader.

@@ -102,6 +102,7 @@ r.setCamera(camera);                          // view and projection for the dra
 r.drawMesh(meshHandle, materialHandle, model); // the primary 3D draw path, culled
 r.drawMeshes(items);                          // many {mesh, material, model} at once (threaded on Vulkan)
 r.drawBatch(vertices, indices, texture);      // unlit triangles, one draw call — see doc 7
+r.drawQuads(quads, texture);                  // unlit rectangles, 24 bytes each — see doc 7
 ```
 
 **State**

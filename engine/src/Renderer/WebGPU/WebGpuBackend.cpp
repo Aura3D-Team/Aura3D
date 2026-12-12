@@ -162,6 +162,8 @@ void WebGpuBackend::refreshWindow(bool resized)
 
 bool WebGpuBackend::beginFrame([[maybe_unused]] bool timed)
 {
+    //! Its slice went with the last frame's arena.
+    _batchTransform = {};
     _encoder = Ref{wgpuDeviceCreateCommandEncoder(_device->device(), nullptr)};
 #ifdef AURA_PROFILE_FRAME
     if (timed && !_timestamps && _device->has(WGPUFeatureName_TimestampQuery))

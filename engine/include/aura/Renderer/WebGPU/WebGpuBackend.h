@@ -96,6 +96,7 @@ class WebGpuBackend final : public gpu::IGpuBackend
     void drawSceneIndirect(const gpu::FrameUniforms &frame, BufferHandle instances, const gpu::SceneDraw &draw,
                            BufferHandle arguments, usize offset) override;
     void drawBatch(const gpu::BatchDraw &draw) override;
+    void drawQuads(const gpu::QuadDraw &draw) override;
     void drawPipeline(const gpu::PipelineCall &call) override;
     void dispatch(const gpu::KernelCall &call) override;
 
@@ -186,6 +187,10 @@ class WebGpuBackend final : public gpu::IGpuBackend
     //! pipeline.
     bool _bindScene(const gpu::FrameUniforms &frame);
     void _bindGeometry(const gpu::SceneDraw &draw);
+    //! What drawBatch() and drawQuads() share: everything but the index buffer, with @p vertices bound at 0; false when
+    //! there is no pipeline or no room for the transform.
+    bool _bindBatch(WGPURenderPipeline pipeline, const glm::mat4 &transform, TextureHandle texture,
+                    const gpu::ArenaBlock &vertices);
 
     wma::IWindowManager *_window = nullptr;
     std::unique_ptr<WgpuDevice> _device;
@@ -220,6 +225,13 @@ class WebGpuBackend final : public gpu::IGpuBackend
     WgpuPassRecorder _pass;
     PassFormats _passFormats;
     const WgpuPipelines::Set *_passPipelines = nullptr;
+    //! The last batch transform stored this frame. Consecutive batches and quads share it, so the group and its dynamic
+    //! offset stay set: https://www.w3.org/TR/webgpu/#dom-gpubindingcommandsmixin-setbindgroup
+    struct
+    {
+        glm::mat4 value{0.0f};
+        gpu::Slice slice;
+    } _batchTransform;
 };
 
 } // namespace webgpu

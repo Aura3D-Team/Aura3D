@@ -175,21 +175,50 @@ void WebGpuBackend::drawSceneIndirect(const gpu::FrameUniforms &frame, BufferHan
     wgpuRenderPassEncoderDrawIndexedIndirect(_pass.get(), _buffers[arguments].buffer.get(), offset);
 }
 
+// Batches and quads
+
+bool WebGpuBackend::_bindBatch(WGPURenderPipeline pipeline, const glm::mat4 &transform, TextureHandle texture,
+                               const gpu::ArenaBlock &vertices)
+{
+    if (!pipeline)
+        return false;
+    if (!_batchTransform.slice || _batchTransform.value != transform)
+    {
+        _batchTransform.slice = _arena->store(std::as_bytes(std::span{&transform, 1}), _limits.uniformAlignment);
+        _batchTransform.value = transform;
+        if (!_batchTransform.slice)
+            return false;
+    }
+    const gpu::Slice &uniform = _batchTransform.slice;
+    _pass.setPipeline(pipeline);
+    _pass.setGroup(0, _blockGroup(*uniform.block, BlockUse::BatchTransform), {uniform.offset});
+    _pass.setGroup(1, _textureGroup(texture));
+    //! Bound once per block: each draw addresses its own slice by element, not by a binding of its own.
+    _pass.setVertices(static_cast<const Block &>(vertices).buffer.get());
+    return true;
+}
+
 void WebGpuBackend::drawBatch(const gpu::BatchDraw &draw)
 {
-    const gpu::Slice transform =
-        _arena->store(std::as_bytes(std::span{&draw.transform, 1}), _limits.uniformAlignment);
-    if (!_passPipelines || !transform)
+    if (!_passPipelines ||
+        !_bindBatch(_passPipelines->batch.get(), draw.transform, draw.texture, *draw.vertices.block))
         return;
-    _pass.setPipeline(_passPipelines->batch.get());
-    _pass.setGroup(0, _blockGroup(*transform.block, BlockUse::BatchTransform), {transform.offset});
-    _pass.setGroup(1, _textureGroup(draw.texture));
-    //! Bound once per block: each batch addresses its own slice by element, not by a binding of its own.
-    _pass.setVertices(static_cast<const Block *>(draw.vertices.block)->buffer.get());
     _pass.setIndices(static_cast<const Block *>(draw.indices.block)->buffer.get(), WGPUIndexFormat_Uint32);
     wgpuRenderPassEncoderDrawIndexed(_pass.get(), draw.count, 1, draw.indices.offset / static_cast<u32>(sizeof(u32)),
                                      static_cast<i32>(draw.vertices.offset / sizeof(gfx::BatchVertex)), 0);
 }
+
+void WebGpuBackend::drawQuads(const gpu::QuadDraw &draw)
+{
+    if (!_passPipelines || !_bindBatch(_passPipelines->quad.get(), draw.transform, draw.texture, *draw.quads.block))
+        return;
+    //! firstInstance addresses the slice inside the block bound at 0:
+    //! https://www.w3.org/TR/webgpu/#dom-gpurendercommandsmixin-draw
+    wgpuRenderPassEncoderDraw(_pass.get(), gpu::kQuadVertices, draw.count, 0,
+                              draw.quads.offset / static_cast<u32>(sizeof(gfx::Quad)));
+}
+
+// Everything else
 
 void WebGpuBackend::drawPipeline(const gpu::PipelineCall &call)
 {

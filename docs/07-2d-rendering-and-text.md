@@ -31,10 +31,40 @@ value is sRGB; convert it to linear before passing it.
 - Every `drawBatch` is one draw call: put what shares a texture and space in one pair of arrays.
 - Rebuild the arrays each frame into vectors that keep their capacity, or keep them and draw them in `World` space under a transform: `setTransform({model, view, projection})`.
 
+## Quads
+
+Rectangles and sprites, one 24-byte instance each instead of four vertices and
+six indices. Same pipeline state, order and texture rules as `drawBatch`.
+
+```cpp
+const std::array<gfx::Quad, 2> quads{{
+    {{10, 10}, gfx::packSize({100, 50}), gfx::packColor({1, 0.5f, 0, 1})},           // solid
+    {{10, 70}, gfx::packSize({32, 32}), 0xFFFFFFFFu, gfx::packUv({0, 0}, {0.5f, 1})}, // left half of the texture
+}};
+r.drawQuads(quads, spriteSheet);
+
+// Many quads a frame: write them where the GPU reads them, with no copy on Vulkan or WebGPU.
+const std::span<gfx::Quad> out = r.allocateQuads(count);
+for (usize i = 0; i < count; ++i)
+    out[i] = {positions[i], size, color};
+r.drawQuads(out, {});
+```
+
+| Field | |
+|---|---|
+| `size` | Two f16 from `packSize()`: whole sizes exact to 2048 px, then steps of 2 to 4096. |
+| `color` | `packColor()` of a linear colour: RGB stored as sRGB8, so dark shades stay exact; alpha linear. |
+| `uv` | `packUv(min, max)`: texel edges of power-of-two textures are exact. The default is the whole texture; a min past its max mirrors it. |
+
+- Quads lie on `z = 0`; for depth or rotation, use `drawBatch`.
+- `allocateQuads()` may hand out write-combined GPU memory: write it front to back, never read it, and draw it before the next `allocateQuads()`.
+- Pack a colour or size once, not per quad: `packColor()` costs three `pow()`.
+- Vulkan and WebGPU draw each quad as an instanced four-vertex strip. The software backend expands them into a `drawBatch`.
+
 ## Text
 
 Text is drawn by AuraUI (`AURA_ENABLE_UI`, on by default). A `ui::UIView` owns
-the text engine and draws through `drawBatch`, so a HUD is a few labels:
+the text engine and draws through `drawQuads`, so a HUD is a few labels:
 
 ```cpp
 #include "aura/UI/UI.hpp"

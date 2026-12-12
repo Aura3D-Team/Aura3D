@@ -145,6 +145,7 @@ class IGpuBackend
     virtual void drawSceneIndirect(const FrameUniforms &frame, BufferHandle instances, const SceneDraw &draw,
                                    BufferHandle arguments, usize offset) = 0;
     virtual void drawBatch(const BatchDraw &draw) = 0;
+    virtual void drawQuads(const QuadDraw &draw) = 0;
     virtual void drawPipeline(const PipelineCall &call) = 0;
     virtual void dispatch(const KernelCall &call) = 0;
     /// @}

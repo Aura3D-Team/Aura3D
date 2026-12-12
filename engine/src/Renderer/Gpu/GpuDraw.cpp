@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 
 #include "aura/Core/AuraMath.h"
 #include "aura/Core/Profiling/FrameProfiler.h"
@@ -199,6 +200,54 @@ void GpuRenderer::drawBatch(std::span<const gfx::BatchVertex> vertices, std::spa
                          .count = static_cast<u32>(indices.size())};
     if (draw.vertices && draw.indices)
         _backend->drawBatch(draw);
+}
+
+std::span<gfx::Quad> GpuRenderer::allocateQuads(usize count)
+{
+    //! The arena lives from beginFrame() to submit(); outside that the base's scratch is copied by drawQuads().
+    if (_state != State::Recording && _state != State::InPass)
+        return IRenderer::allocateQuads(count);
+    //! At a whole Quad from the block's start, so the backend addresses it by firstInstance alone.
+    const Slice slice = _backend->arena().allocate(count * sizeof(gfx::Quad), sizeof(gfx::Quad));
+    if (!slice)
+        return IRenderer::allocateQuads(count);
+    //! Quad is an implicit-lifetime type, so the mapped bytes hold Quads once written:
+    //! https://eel.is/c++draft/intro.object#10
+    return {reinterpret_cast<gfx::Quad *>(slice.bytes.data()), count};
+}
+
+Slice GpuRenderer::_quadSlice(std::span<const gfx::Quad> quads)
+{
+    //! Quads from allocateQuads() already lie in a block: drawn where they are, they cost no copy. Anything else, or a
+    //! span that does not start on a whole Quad, is copied in.
+    const auto bytes = std::as_bytes(quads);
+    //! std::less_equal: a total order even over pointers into different objects.
+    //! https://eel.is/c++draft/comparisons.general#2
+    const std::less_equal<const std::byte *> notAfter;
+    for (const std::unique_ptr<ArenaBlock> &block : _backend->arena().blocks())
+    {
+        const std::byte *base = block->bytes.data();
+        if (!notAfter(base, bytes.data()) || !notAfter(bytes.data() + bytes.size(), base + block->used))
+            continue;
+        const auto offset = static_cast<usize>(bytes.data() - base);
+        if (offset % sizeof(gfx::Quad) != 0)
+            break;
+        return {block.get(), static_cast<u32>(offset), block->bytes.subspan(offset, bytes.size())};
+    }
+    return _backend->arena().store(bytes, sizeof(gfx::Quad));
+}
+
+void GpuRenderer::drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture, gfx::BatchSpace space)
+{
+    AURA_FRAME_SCOPE(space == gfx::BatchSpace::Screen ? FramePhase::RecordOverlay : FramePhase::RecordScene);
+    if (_state != State::InPass || quads.empty())
+        return;
+    const QuadDraw draw{.quads = _quadSlice(quads),
+                        .transform = batchTransform(space),
+                        .texture = _colour(texture),
+                        .count = static_cast<u32>(quads.size())};
+    if (draw.quads)
+        _backend->drawQuads(draw);
 }
 
 Slice GpuRenderer::_constants(std::span<const std::byte> given, usize bytes)

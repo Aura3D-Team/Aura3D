@@ -218,21 +218,40 @@ void VulkanBackend::drawSceneIndirect(const gpu::FrameUniforms &frame, BufferHan
                              sizeof(DrawIndexedIndirect));
 }
 
-// Everything else
+// Batches and quads
+
+void VulkanBackend::_bindBatch(VkPipeline pipeline, const glm::mat4 &transform, TextureHandle texture,
+                               const gpu::ArenaBlock &vertices)
+{
+    _recorder.setPipeline(pipeline, _pipelines->layout());
+    _recorder.setGroup(1, _table->set());
+    _recorder.setConstants({.transform = transform, .texture = (*_textures)[texture].reference});
+    //! Bound once per block: each draw addresses its own slice by element, not by a binding of its own.
+    _recorder.setVertices(_blockBuffer(vertices));
+}
 
 void VulkanBackend::drawBatch(const gpu::BatchDraw &draw)
 {
     if (!_passPipelines)
         return;
-    _recorder.setPipeline(_passPipelines->batch.get(), _pipelines->layout());
-    _recorder.setGroup(1, _table->set());
-    _recorder.setConstants({.transform = draw.transform, .texture = (*_textures)[draw.texture].reference});
-    //! Bound once per block: each batch addresses its own slice by element, not by a binding of its own.
-    _recorder.setVertices(_blockBuffer(*draw.vertices.block));
+    _bindBatch(_passPipelines->batch.get(), draw.transform, draw.texture, *draw.vertices.block);
     _recorder.setIndices(_blockBuffer(*draw.indices.block), VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexed(_recorder.get(), draw.count, 1, draw.indices.offset / static_cast<u32>(sizeof(u32)),
                      static_cast<i32>(draw.vertices.offset / sizeof(gfx::BatchVertex)), 0);
 }
+
+void VulkanBackend::drawQuads(const gpu::QuadDraw &draw)
+{
+    if (!_passPipelines)
+        return;
+    _bindBatch(_passPipelines->quad.get(), draw.transform, draw.texture, *draw.quads.block);
+    //! firstInstance addresses the slice inside the block bound at 0:
+    //! https://docs.vulkan.org/spec/latest/chapters/drawing.html#vkCmdDraw
+    vkCmdDraw(_recorder.get(), gpu::kQuadVertices, draw.count, 0,
+              draw.quads.offset / static_cast<u32>(sizeof(gfx::Quad)));
+}
+
+// Everything else
 
 void VulkanBackend::drawPipeline(const gpu::PipelineCall &call)
 {

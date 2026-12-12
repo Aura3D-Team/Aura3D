@@ -69,6 +69,9 @@ class GpuRenderer final : public IRenderer
     void draw(u32 vertexCount, u32 instanceCount = 1) override;
     void drawBatch(std::span<const gfx::BatchVertex> vertices, std::span<const u32> indices, TextureHandle texture,
                    gfx::BatchSpace space = gfx::BatchSpace::Screen) override;
+    void drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture,
+                   gfx::BatchSpace space = gfx::BatchSpace::Screen) override;
+    [[nodiscard]] std::span<gfx::Quad> allocateQuads(usize count) override;
 
     PipelineHandle createPipeline(const PipelineDesc &desc) override;
     [[nodiscard]] PipelineLimits pipelineLimits() const noexcept override;
@@ -138,6 +141,8 @@ class GpuRenderer final : public IRenderer
     void _pushDraw(const MeshRecord &mesh, TextureHandle texture, u32 material, const Slice &instances, u32 first,
                    u32 end);
     void _drawBound(u32 count, IndexBufferHandle indices, u32 instanceCount);
+    //! @p quads as a slice of this frame's arena: where allocateQuads() put them, or a copy.
+    [[nodiscard]] Slice _quadSlice(std::span<const gfx::Quad> quads);
     //! Constants as the shaders are bound to them: @p bytes long, zero past @p given.
     [[nodiscard]] Slice _constants(std::span<const std::byte> given, usize bytes);
 

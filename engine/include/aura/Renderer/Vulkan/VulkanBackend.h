@@ -125,6 +125,7 @@ class VulkanBackend final : public gpu::IGpuBackend
     void drawSceneIndirect(const gpu::FrameUniforms &frame, BufferHandle instances, const gpu::SceneDraw &draw,
                            BufferHandle arguments, usize offset) override;
     void drawBatch(const gpu::BatchDraw &draw) override;
+    void drawQuads(const gpu::QuadDraw &draw) override;
     void drawPipeline(const gpu::PipelineCall &call) override;
     void dispatch(const gpu::KernelCall &call) override;
 
@@ -256,6 +257,9 @@ class VulkanBackend final : public gpu::IGpuBackend
     //! The scene pipeline and its sets, then @p draws, each with its own geometry and surface. On any thread.
     void _bindScene(VkPassRecorder &pass, const SceneSets &sets) const;
     void _bindGeometry(VkPassRecorder &pass, const gpu::SceneDraw &draw) const;
+    //! What drawBatch() and drawQuads() share: everything but the index buffer, with @p vertices bound at 0.
+    void _bindBatch(VkPipeline pipeline, const glm::mat4 &transform, TextureHandle texture,
+                    const gpu::ArenaBlock &vertices);
     void _recordScene(VkPassRecorder &pass, const SceneSets &sets, std::span<const gpu::SceneDraw> draws) const;
     //! The same from @p chunks secondary buffers recorded at once, replayed in order.
     void _recordSceneThreaded(const SceneSets &sets, std::span<const gpu::SceneDraw> draws, usize chunks);

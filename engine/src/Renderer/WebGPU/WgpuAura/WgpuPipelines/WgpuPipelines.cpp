@@ -14,11 +14,13 @@ namespace webgpu
 namespace
 {
 
-[[nodiscard]] WGPUVertexFormat vertexFormat(u32 floats) noexcept
+[[nodiscard]] WGPUVertexFormat vertexFormat(gpu::VertexFormat format) noexcept
 {
-    constexpr std::array kFormats{WGPUVertexFormat_Float32, WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32x3,
-                                  WGPUVertexFormat_Float32x4};
-    return kFormats[floats - 1];
+    //! In gpu::VertexFormat's order. https://www.w3.org/TR/webgpu/#enumdef-gpuvertexformat
+    constexpr std::array kFormats{WGPUVertexFormat_Float32,   WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32x3,
+                                  WGPUVertexFormat_Float32x4, WGPUVertexFormat_Float16x2, WGPUVertexFormat_Unorm8x4,
+                                  WGPUVertexFormat_Uint16x4};
+    return kFormats[static_cast<usize>(format)];
 }
 
 } // namespace
@@ -38,9 +40,10 @@ Ref<WGPURenderPipeline> createRenderPipeline(WgpuDevice &device, const PipelineR
     descriptor.vertex.entryPoint = text(recipe.vertexEntry);
     std::vector<WGPUVertexAttribute> attributes;
     for (const gpu::VertexAttribute &attribute : gpu::attributesOf(recipe.draw.input))
-        attributes.push_back({nullptr, vertexFormat(attribute.floats), attribute.offset, attribute.location});
+        attributes.push_back({nullptr, vertexFormat(attribute.format), attribute.offset, attribute.location});
     WGPUVertexBufferLayout buffer = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
-    buffer.stepMode = WGPUVertexStepMode_Vertex;
+    //! https://www.w3.org/TR/webgpu/#enumdef-gpuvertexstepmode
+    buffer.stepMode = gpu::perInstance(recipe.draw.input) ? WGPUVertexStepMode_Instance : WGPUVertexStepMode_Vertex;
     buffer.arrayStride = gpu::strideOf(recipe.draw.input);
     buffer.attributes = attributes.data();
     buffer.attributeCount = attributes.size();
@@ -50,7 +53,10 @@ Ref<WGPURenderPipeline> createRenderPipeline(WgpuDevice &device, const PipelineR
         descriptor.vertex.bufferCount = 1;
     }
 
-    descriptor.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+    //! A strip that is not indexed leaves stripIndexFormat undefined:
+    //! https://www.w3.org/TR/webgpu/#dom-gpuprimitivestate-stripindexformat
+    descriptor.primitive.topology =
+        recipe.draw.strip ? WGPUPrimitiveTopology_TriangleStrip : WGPUPrimitiveTopology_TriangleList;
     descriptor.primitive.frontFace = WGPUFrontFace_CCW;
     descriptor.primitive.cullMode = has(PipelineState::CullBackFaces) ? WGPUCullMode_Back : WGPUCullMode_None;
 
@@ -133,16 +139,22 @@ WgpuPipelines::Modules WgpuPipelines::_compile(const gpu::EngineShaders &shaders
 WgpuPipelines::Set WgpuPipelines::_build(const Modules &modules, const PassFormats &formats) const
 {
     const auto build = [&](const char *label, WGPUPipelineLayout layout, WGPUShaderModule shader,
-                           const gpu::DrawState &state)
+                           const gpu::DrawState &state, const char *vertexEntry = "vs_main")
     {
-        PipelineRecipe recipe{.label = label, .layout = layout, .vertex = shader, .fragment = shader, .draw = state};
+        PipelineRecipe recipe{.label = label,
+                              .layout = layout,
+                              .vertex = shader,
+                              .fragment = shader,
+                              .vertexEntry = vertexEntry,
+                              .draw = state};
         //! A depth-only pass has nothing for a fragment shader to write.
         if (formats.colour == WGPUTextureFormat_Undefined)
             recipe.fragment = nullptr;
         return createRenderPipeline(_device, recipe, formats);
     };
     return {build("Aura3D scene", _sceneLayout.get(), modules.scene.get(), gpu::kSceneState),
-            build("Aura3D batch", _batchLayout.get(), modules.batch.get(), gpu::kBatchState)};
+            build("Aura3D batch", _batchLayout.get(), modules.batch.get(), gpu::kBatchState),
+            build("Aura3D quads", _batchLayout.get(), modules.batch.get(), gpu::kQuadState, "vs_quad")};
 }
 
 const WgpuPipelines::Set *WgpuPipelines::find(const PassFormats &formats)
@@ -150,7 +162,7 @@ const WgpuPipelines::Set *WgpuPipelines::find(const PassFormats &formats)
     const Set *made = _sets.find(formats);
     if (!made)
         made = &_sets.add(formats, _build(_shaders, formats));
-    return made->scene && made->batch ? made : nullptr;
+    return made->complete() ? made : nullptr;
 }
 
 bool WgpuPipelines::reload(const gpu::EngineShaders &shaders)
@@ -161,7 +173,7 @@ bool WgpuPipelines::reload(const gpu::EngineShaders &shaders)
         return false;
     gpu::PerPass<PassFormats, Set> sets;
     for (const auto &[formats, running] : _sets.entries())
-        if (const Set &built = sets.add(formats, _build(modules, formats)); !built.scene || !built.batch)
+        if (const Set &built = sets.add(formats, _build(modules, formats)); !built.complete())
             return false;
     _shaders = std::move(modules);
     _sets = std::move(sets);

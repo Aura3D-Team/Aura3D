@@ -14,11 +14,13 @@ namespace vk
 namespace
 {
 
-[[nodiscard]] VkFormat vertexFormat(u32 floats) noexcept
+[[nodiscard]] VkFormat vertexFormat(gpu::VertexFormat format) noexcept
 {
-    constexpr std::array kFormats{VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT,
-                                  VK_FORMAT_R32G32B32A32_SFLOAT};
-    return kFormats[floats - 1];
+    //! In gpu::VertexFormat's order. https://docs.vulkan.org/spec/latest/chapters/formats.html
+    constexpr std::array kFormats{VK_FORMAT_R32_SFLOAT,          VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT,
+                                  VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R8G8B8A8_UNORM,
+                                  VK_FORMAT_R16G16B16A16_UINT};
+    return kFormats[static_cast<usize>(format)];
 }
 
 [[nodiscard]] VkPipelineShaderStageCreateInfo stage(VkShaderStageFlagBits stage, VkShaderModule module,
@@ -59,10 +61,13 @@ PipelineObject createGraphicsPipeline(VkDevice device, VkPipelineCache cache, co
     const std::array stages{stage(VK_SHADER_STAGE_VERTEX_BIT, recipe.vertex, recipe.vertexEntry),
                             stage(VK_SHADER_STAGE_FRAGMENT_BIT, recipe.fragment, recipe.fragmentEntry)};
 
-    const VkVertexInputBindingDescription binding{0, gpu::strideOf(recipe.draw.input), VK_VERTEX_INPUT_RATE_VERTEX};
+    //! https://docs.vulkan.org/spec/latest/chapters/fxvertex.html#fxvertex-input-address-calculation
+    const VkVertexInputBindingDescription binding{0, gpu::strideOf(recipe.draw.input),
+                                                  gpu::perInstance(recipe.draw.input) ? VK_VERTEX_INPUT_RATE_INSTANCE
+                                                                                      : VK_VERTEX_INPUT_RATE_VERTEX};
     std::vector<VkVertexInputAttributeDescription> attributes;
     for (const gpu::VertexAttribute &attribute : gpu::attributesOf(recipe.draw.input))
-        attributes.push_back({attribute.location, 0, vertexFormat(attribute.floats), attribute.offset});
+        attributes.push_back({attribute.location, 0, vertexFormat(attribute.format), attribute.offset});
     const VkPipelineVertexInputStateCreateInfo vertices{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         .vertexBindingDescriptionCount = attributes.empty() ? 0u : 1u,
@@ -71,7 +76,7 @@ PipelineObject createGraphicsPipeline(VkDevice device, VkPipelineCache cache, co
         .pVertexAttributeDescriptions = attributes.data()};
     const VkPipelineInputAssemblyStateCreateInfo assembly{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+        .topology = recipe.draw.strip ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
 
     //! Both dynamic, so a pipeline outlives every resize: VkPassRecorder sets them.
     const VkPipelineViewportStateCreateInfo viewport{
@@ -180,17 +185,23 @@ VkPipelines::Modules VkPipelines::_compile(const gpu::EngineShaders &shaders) co
 
 VkPipelines::Set VkPipelines::_build(const Modules &modules, const PassFormats &formats) const
 {
-    const auto build = [&](const char *label, VkShaderModule shader, const gpu::DrawState &state)
+    const auto build = [&](const char *label, VkShaderModule shader, const gpu::DrawState &state,
+                           const char *vertexEntry = "vs_main")
     {
-        PipelineRecipe recipe{
-            .label = label, .layout = _layout.get(), .vertex = shader, .fragment = shader, .draw = state};
+        PipelineRecipe recipe{.label = label,
+                              .layout = _layout.get(),
+                              .vertex = shader,
+                              .fragment = shader,
+                              .vertexEntry = vertexEntry,
+                              .draw = state};
         //! A depth-only pass has nothing for a fragment shader to write, and is much faster without one.
         if (formats.colour == VK_FORMAT_UNDEFINED)
             recipe.fragment = VK_NULL_HANDLE;
         return createGraphicsPipeline(_device, _cache, recipe, formats);
     };
     return {build("the scene pipeline", modules.scene.get(), gpu::kSceneState),
-            build("the batch pipeline", modules.batch.get(), gpu::kBatchState)};
+            build("the batch pipeline", modules.batch.get(), gpu::kBatchState),
+            build("the quad pipeline", modules.batch.get(), gpu::kQuadState, "vs_quad")};
 }
 
 const VkPipelines::Set *VkPipelines::find(const PassFormats &formats)
@@ -198,7 +209,7 @@ const VkPipelines::Set *VkPipelines::find(const PassFormats &formats)
     const Set *made = _sets.find(formats);
     if (!made)
         made = &_sets.add(formats, _build(_shaders, formats));
-    return made->scene && made->batch ? made : nullptr;
+    return made->complete() ? made : nullptr;
 }
 
 bool VkPipelines::reload(const gpu::EngineShaders &shaders)
@@ -209,7 +220,7 @@ bool VkPipelines::reload(const gpu::EngineShaders &shaders)
         return false;
     gpu::PerPass<PassFormats, Set> sets;
     for (const auto &[formats, running] : _sets.entries())
-        if (const Set &built = sets.add(formats, _build(modules, formats)); !built.scene || !built.batch)
+        if (const Set &built = sets.add(formats, _build(modules, formats)); !built.complete())
             return false;
     _shaders = std::move(modules);
     _sets = std::move(sets);

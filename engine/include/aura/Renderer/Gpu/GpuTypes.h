@@ -12,6 +12,7 @@
 #include <glm/glm.hpp>
 
 #include "aura/Core/AuraCore.h"
+#include "aura/Core/Quad.h"
 #include "aura/Renderer/Gpu/FrameArena.h"
 #include "aura/Renderer/Pipeline.h"
 #include "aura/Renderer/RenderHandles.h"
@@ -33,17 +34,36 @@ enum class VertexLayout : u8
     None,
     Mesh,  //!< gfx::Vertex3D
     Batch, //!< gfx::BatchVertex
+    Quad,  //!< gfx::Quad, one per instance
 };
 
-/// One vertex input: @c floats consecutive f32 at @c offset.
+/// How a vertex input is stored, named as WebGPU names it; the shader sees floats for all but Uint16x4.
+/// https://www.w3.org/TR/webgpu/#enumdef-gpuvertexformat
+enum class VertexFormat : u8
+{
+    Float32,
+    Float32x2,
+    Float32x3,
+    Float32x4,
+    Float16x2,
+    Unorm8x4,
+    Uint16x4,
+};
+
+/// One vertex input: @c format at @c offset in its struct.
 struct VertexAttribute
 {
     u32 location = 0;
-    u32 floats = 0;
+    VertexFormat format = VertexFormat::Float32;
     u32 offset = 0;
 };
 [[nodiscard]] std::span<const VertexAttribute> attributesOf(VertexLayout layout) noexcept;
 [[nodiscard]] u32 strideOf(VertexLayout layout) noexcept;
+/// The layout advances once per instance rather than once per vertex.
+[[nodiscard]] constexpr bool perInstance(VertexLayout layout) noexcept
+{
+    return layout == VertexLayout::Quad;
+}
 
 /// The fixed-function half of a pipeline; each backend turns it into its own API's state.
 struct DrawState
@@ -51,11 +71,18 @@ struct DrawState
     VertexLayout input = VertexLayout::Mesh;
     PipelineState state = PipelineState::None;
     bool passesAtEqualDepth = false; //!< Depth test less-or-equal instead of less.
+    //! A triangle strip instead of a list. Each instance is a strip of its own, so none needs a restart index:
+    //! https://docs.vulkan.org/spec/latest/chapters/drawing.html#drawing-triangle-strips
+    bool strip = false;
 };
 inline constexpr DrawState kSceneState{
     VertexLayout::Mesh, PipelineState::DepthTest | PipelineState::DepthWrite | PipelineState::CullBackFaces};
 //! Screen batches all sit on the near plane, hence at equal depth; blended texels must hide nothing drawn later.
 inline constexpr DrawState kBatchState{VertexLayout::Batch, PipelineState::DepthTest | PipelineState::AlphaBlend, true};
+//! The batch's state, drawn as one strip per gfx::Quad.
+inline constexpr DrawState kQuadState{VertexLayout::Quad, kBatchState.state, kBatchState.passesAtEqualDepth, true};
+/// A gfx::Quad is one four-vertex strip: four vertex shader runs, against six for a list without indices.
+inline constexpr u32 kQuadVertices = 4;
 
 /// Bytes every constant block is bound as, whatever its size, and so the most a pipeline's Constants can have. One
 /// binding then serves all the constants of an arena block, at a dynamic offset.
@@ -77,7 +104,7 @@ struct CameraUniforms
 };
 static_assert(sizeof(CameraUniforms) == 80);
 
-/// The engine's own two shaders for one backend.
+/// The engine's own two shaders for one backend; the batch one also holds vs_quad.
 struct EngineShaders
 {
     Shader scene;
@@ -118,6 +145,15 @@ struct BatchDraw
 {
     Slice vertices; //!< Aligned to sizeof(gfx::BatchVertex),
     Slice indices;  //!< and to sizeof(u32), so both can be addressed by element.
+    glm::mat4 transform{1.0f};
+    TextureHandle texture;
+    u32 count = 0;
+};
+
+/// drawBatch()'s binding with one gfx::Quad per instance and no indices.
+struct QuadDraw
+{
+    Slice quads; //!< Aligned to sizeof(gfx::Quad), so it can be addressed by firstInstance.
     glm::mat4 transform{1.0f};
     TextureHandle texture;
     u32 count = 0;

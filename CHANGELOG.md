@@ -12,6 +12,8 @@ WebGPU replaces the OpenGL and Metal backends, and the Vulkan backend moves to V
 - `AURA_ENABLE_WEBGPU` and `AURA_HAS_WEBGPU`.
 - `PipelineDesc::vertexWgsl`, `fragmentWgsl` and `depthTextures`, and `ComputeDesc::wgsl`.
 - Android builds carry WebGPU too, for phones older than Vulkan 1.3.
+- `IRenderer::drawQuads(quads, texture, space)` and `gfx::Quad`: rectangles and sprites as 24-byte instances, against the 168 bytes `drawBatch()` spends on a quad. Vulkan and WebGPU draw each as an instanced four-vertex strip; the software backend expands them into a `drawBatch()`, as `gfx::expandQuads()`. `gfx::packColor()` stores a linear colour as sRGB8, `gfx::packSize()` a size as two f16, `gfx::packUv()` a texture rectangle with every texel edge of a power-of-two texture exact.
+- `IRenderer::allocateQuads(count)`: quads written straight into the frame's arena, which `drawQuads()` then draws without a copy.
 
 ### Changed
 
@@ -22,6 +24,10 @@ WebGPU replaces the OpenGL and Metal backends, and the Vulkan backend moves to V
 - **Breaking:** a web page has to request a WebGPU device and set `Module.preinitializedWebGPUDevice` before it loads the module. `index.html` does.
 - On the web `readPixels()` and `readBuffer()` return false.
 - `renderer.api` falls back in the order Vulkan, WebGPU, software. `"opengl"` and `"metal"` log a warning and pick the default.
+- AuraUI draws through `drawQuads()`: 24 bytes a quad, against four vertices and a re-sent index buffer. Colours are packed once per command, and a quad past 2048 device pixels goes out as two so its size stays exact.
+- `apps/Bench` writes its quads with `allocateQuads()`; `AURA_BENCH_API=webgpu|software` picks the backend. Sandbox's sprite and OrgLogo's orb are `drawQuads()` quads.
+- WebGPU: consecutive batches with the same transform share one uniform and keep their bind group set.
+- `tests/benchmark_runtime <api> ...` fails (exit 8) when the engine fell back to another backend, instead of passing on it. `benchmark_runtime <api> quads` checks the instanced path against the expansion.
 
 ### Removed
 
