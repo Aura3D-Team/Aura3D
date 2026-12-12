@@ -44,9 +44,10 @@ void VkQueueManager::setupQueue(VkDevice device, u32 queueFamilyIndex, const VkQ
     }
 }
 
-u32 VkQueueManager::pushQueueInfo(VkPhysicalDevice physicalDevice, const VkQueueFlags flags, const f32 queuePriority)
+u32 VkQueueManager::pushQueueInfo(VkPhysicalDevice physicalDevice, const VkQueueFlags flags, const f32 queuePriority,
+                                  VkSurfaceKHR surface)
 {
-    u32 queueFamilyIndex = findQueueFamilyIndex(physicalDevice, flags);
+    u32 queueFamilyIndex = findQueueFamilyIndex(physicalDevice, flags, surface);
     if (queueFamilyIndex == UINT32_MAX)
     {
         throw AuraException("No suitable queue family found for the requested capabilities.");

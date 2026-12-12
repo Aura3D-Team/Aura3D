@@ -216,6 +216,12 @@ class WebGpuBackend final : public gpu::IGpuBackend
     gpu::HandleTable<PipelineHandle, Pipeline> _customPipelines;
     std::vector<Material> _materials;
     std::unordered_map<u64, Ref<WGPUBindGroup>> _materialGroups; //!< By material and albedo.
+    //! The last of them _materialGroup() returned; cleared with the map.
+    struct
+    {
+        u64 key = 0;
+        WGPUBindGroup group = nullptr;
+    } _lastMaterial;
     std::unordered_map<u32, Ref<WGPUBindGroup>> _textureGroups;
     Ref<WGPUBindGroupLayout> _constantLayout; //!< Group 2 of a pipeline of your own, and
     Ref<WGPUBindGroupLayout> _kernelConstantLayout; //!< group 1 of a kernel.

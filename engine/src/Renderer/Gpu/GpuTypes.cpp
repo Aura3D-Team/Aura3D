@@ -1,6 +1,7 @@
 #include "aura/Renderer/Gpu/GpuTypes.h"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 
 namespace aura3d
@@ -29,7 +30,19 @@ constexpr std::array kQuadAttributes{
     VertexAttribute{3, VertexFormat::Uint16x4, offsetof(gfx::Quad, uv)},
 };
 
+std::atomic<u64> g_apiErrors{0};
+
 } // namespace
+
+u64 apiErrors() noexcept
+{
+    return g_apiErrors.load(std::memory_order_relaxed);
+}
+
+void countApiError() noexcept
+{
+    g_apiErrors.fetch_add(1, std::memory_order_relaxed);
+}
 
 std::span<const VertexAttribute> attributesOf(VertexLayout layout) noexcept
 {

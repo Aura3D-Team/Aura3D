@@ -204,6 +204,9 @@ int main(int argc, char **argv)
                 return 1;
             config.set(setting::windowBackend, backend);
         }
+        //! arena: the discrete GPU, the one where frame memory in BAR and in system RAM differ.
+        if (argc > 2 && std::string_view(argv[2]) == "arena")
+            config.set(setting::vulkanGpu, std::string{"discrete"});
         // AURA_BENCH_MSAA=4 gives the window's pass that many samples.
         if (const char *samples = std::getenv("AURA_BENCH_MSAA"))
             config.set(setting::rendererMsaa, static_cast<int>(std::strtol(samples, nullptr, 10)));
@@ -945,6 +948,63 @@ int main(int argc, char **argv)
             std::printf("TARGETS backend=%s rendered_frames=%u checked_pixels=%u readback=ok\n",
                         RendererChoiceToString(renderer.getBackendType()), rendered, checked);
             return rendered == 4 ? 0 : 1;
+        }
+        if (argc > 2 && std::string_view(argv[2]) == "arena")
+        {
+            //! What the frame arena's memory costs: the CPU writing ~13 MB of batches a frame into it, and the GPU
+            //! reading them back, in the frame time. Run once per memory choice in VulkanResources.cpp and compare.
+            constexpr usize kQuads = 8000;
+            constexpr usize kBatches = 10;
+            constexpr u32 kFrames = 300;
+            std::vector<gfx::BatchVertex> vertices(kQuads * 4);
+            std::vector<u32> indices(kQuads * 6);
+            for (usize i = 0; i < kQuads; ++i)
+            {
+                //! A grid of 100 columns: the column and the row of quad i.
+                const usize column = i % 100;
+                const usize row = i / 100;
+                const glm::vec2 at{static_cast<f32>(column) * 10.0f, static_cast<f32>(row) * 10.0f};
+                for (usize corner = 0; corner < 4; ++corner)
+                    vertices[i * 4 + corner] = {{at + glm::vec2{corner == 1 || corner == 2, corner >= 2} * 8.0f, 0.0f},
+                                                {},
+                                                {0.9f, 0.4f, 0.2f, 1.0f}};
+                const std::array<u32, 6> quad{0, 1, 2, 2, 3, 0};
+                for (usize k = 0; k < 6; ++k)
+                    indices[i * 6 + k] = static_cast<u32>(i * 4 + quad[k]);
+            }
+            const RenderTargetHandle target = renderer.createRenderTarget({.width = 1024, .height = 1024});
+            using Clock = std::chrono::steady_clock;
+            Clock::duration writing{}, total{};
+            u32 frames = 0;
+            for (u32 frame = 0; frame < kFrames + 30; ++frame)
+            {
+                const Clock::time_point start = Clock::now();
+                if (!beginFrameWhenReady(renderer) || !renderer.beginRenderPass(target))
+                    return 4;
+                const Clock::time_point writeStart = Clock::now();
+                for (usize batch = 0; batch < kBatches; ++batch)
+                    renderer.drawBatch(vertices, indices, {});
+                const Clock::duration wrote = Clock::now() - writeStart;
+                renderer.endRenderPass();
+                renderer.endFrame();
+                //! The first frames grow the arena and build pipelines.
+                if (frame >= 30)
+                {
+                    writing += wrote;
+                    total += Clock::now() - start;
+                    ++frames;
+                }
+            }
+            const auto ms = [&](Clock::duration d)
+            {
+                return std::chrono::duration<double, std::milli>(d).count() / frames;
+            };
+            std::printf("ARENA backend=%s write_ms=%.3f frame_ms=%.3f mb_per_frame=%.1f\n",
+                        RendererChoiceToString(renderer.getBackendType()), ms(writing), ms(total),
+                        static_cast<double>(
+                            kBatches * (vertices.size() * sizeof(gfx::BatchVertex) + indices.size() * sizeof(u32))) /
+                            (1024.0 * 1024.0));
+            return 0;
         }
         if (argc > 2 && std::string_view(argv[2]) == "quads")
         {

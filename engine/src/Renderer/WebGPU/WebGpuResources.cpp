@@ -148,6 +148,7 @@ bool WebGpuBackend::buildTarget(RenderTargetHandle handle, TextureHandle picture
         *existing = std::move(target);
         //! The texture changed under its handle, so every group that views it is stale.
         _materialGroups.clear();
+        _lastMaterial = {};
         _textureGroups.clear();
         for (Pipeline &pipeline : _customPipelines)
             pipeline.textureGroups.clear();

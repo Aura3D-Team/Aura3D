@@ -1,5 +1,6 @@
 #include "aura/Renderer/WebGPU/WgpuAura/WgpuDevice/WgpuDevice.h"
 
+#include <array>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -14,6 +15,7 @@ extern "C" WGPUDevice emscripten_webgpu_get_device(void);
 
 #include "aura/Core/AuraException/AuraException.h"
 #include "aura/Core/Profiling/FrameProfiler.h"
+#include "aura/Renderer/Gpu/GpuTypes.h"
 
 namespace aura3d
 {
@@ -27,7 +29,7 @@ namespace
 struct ErrorReport
 {
     std::string what;
-    bool done = false;
+    usize answered = 0; //!< Error scopes popped so far.
     bool failed = false;
 };
 
@@ -48,6 +50,7 @@ const char *typeName(WGPUErrorType type) noexcept
 
 void onUncapturedError(WGPUDevice const *, WGPUErrorType type, WGPUStringView message, void *, void *)
 {
+    gpu::countApiError();
     INK_ERROR << "WebGPU " << typeName(type) << " error: " << text(message);
 }
 
@@ -56,7 +59,7 @@ void onDeviceLost(WGPUDevice const *, WGPUDeviceLostReason reason, WGPUStringVie
     //! Our own release of the device reports here too.
     if (reason == WGPUDeviceLostReason_Destroyed || reason == WGPUDeviceLostReason_CallbackCancelled)
         return;
-    *static_cast<bool *>(lost) = true;
+    static_cast<std::atomic<bool> *>(lost)->store(true, std::memory_order_release);
     INK_ERROR << "WebGPU device lost: " << text(message);
 }
 
@@ -324,25 +327,34 @@ bool WgpuDevice::read(WGPUBuffer buffer, std::span<std::byte> out)
 
 bool WgpuDevice::accepted(std::string_view what, const std::function<void()> &create)
 {
-    wgpuDevicePushErrorScope(_device.get(), WGPUErrorFilter_Validation);
+    //! Validation for what was asked, out-of-memory for whether the device could give it: a failed create returns an
+    //! error object, not null, and only a scope tells. https://www.w3.org/TR/webgpu/#error-scopes
+    constexpr std::array kFilters{WGPUErrorFilter_OutOfMemory, WGPUErrorFilter_Validation};
+    for (const WGPUErrorFilter filter : kFilters)
+        wgpuDevicePushErrorScope(_device.get(), filter);
     create();
 
-    //! Shared with the callback, which in a browser outlives this call.
+    //! Shared with the callbacks, which in a browser outlive this call.
     const auto report = std::make_shared<ErrorReport>(ErrorReport{.what = std::string{what}});
-    WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-    callback.mode = WGPUCallbackMode_AllowSpontaneous;
-    callback.userdata1 = new std::shared_ptr<ErrorReport>(report);
-    callback.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType type, WGPUStringView message, void *to, void *)
+    for (usize pop = 0; pop < kFilters.size(); ++pop)
     {
-        const std::unique_ptr<std::shared_ptr<ErrorReport>> owned(static_cast<std::shared_ptr<ErrorReport> *>(to));
-        ErrorReport &answer = **owned;
-        answer.done = true;
-        answer.failed = type != WGPUErrorType_NoError;
-        if (answer.failed)
+        WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+        callback.mode = WGPUCallbackMode_AllowSpontaneous;
+        callback.userdata1 = new std::shared_ptr<ErrorReport>(report);
+        callback.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType type, WGPUStringView message, void *to, void *)
+        {
+            const std::unique_ptr<std::shared_ptr<ErrorReport>> owned(static_cast<std::shared_ptr<ErrorReport> *>(to));
+            ErrorReport &answer = **owned;
+            ++answer.answered;
+            if (type == WGPUErrorType_NoError)
+                return;
+            answer.failed = true;
             INK_ERROR << "WebGPU: " << answer.what << " rejected: " << text(message);
-    };
-    (void)wgpuDevicePopErrorScope(_device.get(), callback);
-    if (!report->done)
+        };
+        (void)wgpuDevicePopErrorScope(_device.get(), callback);
+    }
+    //! wgpu-native answers by the next poll; a browser later, so there a failure only shows in the log.
+    if (report->answered < kFilters.size())
         poll();
     return !report->failed;
 }
@@ -379,7 +391,13 @@ Ref<WGPUBuffer> WgpuDevice::createBuffer(std::string_view label, u64 bytes, WGPU
                   << _limits.maxBufferSize;
         return {};
     }
-    Ref<WGPUBuffer> buffer{wgpuDeviceCreateBuffer(_device.get(), &descriptor)};
+    Ref<WGPUBuffer> buffer;
+    if (!accepted(label,
+                  [&]
+                  {
+                      buffer = Ref{wgpuDeviceCreateBuffer(_device.get(), &descriptor)};
+                  }))
+        buffer.reset();
     if (!buffer || initial.empty())
         return buffer;
     //! Created mapped, so the contents need no staging copy of ours:

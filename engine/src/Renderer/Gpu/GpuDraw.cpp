@@ -16,11 +16,16 @@ namespace gpu
 namespace
 {
 
-//! Instance @p index of @p instances: @p model and the matrix its normals take. In order, as the memory can be
-//! write-combined: https://docs.vulkan.org/guide/latest/memory_allocation.html
-void writeInstance(const Slice &instances, usize index, const glm::mat4 &model) noexcept
+//! @p model and the matrix its normals take: an inverse, so worth computing once per model.
+[[nodiscard]] InstanceTransform instanceOf(const glm::mat4 &model) noexcept
 {
-    const InstanceTransform transform{model, glm::mat4{gfx::normalMatrixOf(model)}};
+    return {model, glm::mat4{gfx::normalMatrixOf(model)}};
+}
+
+//! Instance @p index of @p instances. In order, as the memory can be write-combined:
+//! https://docs.vulkan.org/guide/latest/memory_allocation.html
+void writeInstance(const Slice &instances, usize index, const InstanceTransform &transform) noexcept
+{
     std::memcpy(instances.bytes.data() + index * sizeof(transform), &transform, sizeof(transform));
 }
 
@@ -101,7 +106,7 @@ void GpuRenderer::drawMeshes(std::span<const DrawItem> items)
         const u32 first = written;
         for (; at < items.size() && items[at].mesh == lead.mesh && items[at].material == lead.material; ++at)
             if (mesh && !culled(*mesh, items[at].model, frustum))
-                writeInstance(instances, written++, items[at].model);
+                writeInstance(instances, written++, instanceOf(items[at].model));
         if (first == written)
             continue;
         const Material *material = getMaterial(lead.material);
@@ -126,7 +131,7 @@ void GpuRenderer::drawMeshInstanced(MeshHandle handle, MaterialHandle material, 
     u32 written = 0;
     for (const glm::mat4 &model : models)
         if (!culled(*mesh, model, frustum))
-            writeInstance(instances, written++, model);
+            writeInstance(instances, written++, instanceOf(model));
     FrameArena::shrink(instances, written * sizeof(InstanceTransform));
     _draws.clear();
     _pushDraw(*mesh, _colour(_currentTexture), _materialIndex(material), instances, 0, written);
@@ -162,8 +167,9 @@ void GpuRenderer::_drawBound(u32 count, IndexBufferHandle indices, u32 instanceC
     const Slice instances = frame ? _allocateInstances(instanceCount) : Slice{};
     if (!instances)
         return;
+    const InstanceTransform transform = instanceOf(_currentTransform.model);
     for (u32 i = 0; i < instanceCount; ++i)
-        writeInstance(instances, i, _currentTransform.model);
+        writeInstance(instances, i, transform);
     const SceneDraw draw{.vertices = _currentVertexBuffer,
                          .indices = indices,
                          .texture = _colour(_currentTexture),

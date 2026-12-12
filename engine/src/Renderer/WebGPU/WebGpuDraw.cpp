@@ -57,9 +57,15 @@ WGPUBindGroup WebGpuBackend::_blockGroup(gpu::ArenaBlock &arenaBlock, BlockUse u
 
 WGPUBindGroup WebGpuBackend::_materialGroup(u32 index, TextureHandle albedo)
 {
-    Ref<WGPUBindGroup> &group = _materialGroups[(u64{index} << 32U) | albedo.value()];
+    //! Neighbouring draws mostly share a surface (drawMeshes() asks for them sorted): the last is kept to skip the
+    //! lookup.
+    const u64 key = (u64{index} << 32U) | albedo.value();
+    if (_lastMaterial.group && _lastMaterial.key == key)
+        return _lastMaterial.group;
+    Ref<WGPUBindGroup> &group = _materialGroups[key];
+    _lastMaterial = {key, nullptr};
     if (group)
-        return group.get();
+        return _lastMaterial.group = group.get();
     const Material &material = _materials[index];
     std::array<WGPUBindGroupEntry, 9> entries{boundBuffer(0, material.uniforms.get())};
     const std::array maps{albedo, material.maps[0], material.maps[1], material.maps[2]};
@@ -70,7 +76,7 @@ WGPUBindGroup WebGpuBackend::_materialGroup(u32 index, TextureHandle albedo)
         entries[2 + i * 2] = boundSampler(2 + i * 2, texture.sampler);
     }
     group = createBindGroup(*_device, _pipelines->layouts().material.get(), entries);
-    return group.get();
+    return _lastMaterial.group = group.get();
 }
 
 WGPUBindGroup WebGpuBackend::_textureGroup(TextureHandle handle)

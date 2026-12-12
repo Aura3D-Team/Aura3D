@@ -158,7 +158,7 @@ class VulkanBackend final : public gpu::IGpuBackend
     };
     struct Buffer
     {
-        AllocatedBuffer memory; //!< Mapped.
+        AllocatedBuffer memory; //!< Device-local: the CPU reaches it through the upload batch.
         usize bytes = 0;
         VkDescriptorSet instances = VK_NULL_HANDLE; //!< As drawSceneIndirect()'s instances; made on first use.
     };
@@ -238,7 +238,8 @@ class VulkanBackend final : public gpu::IGpuBackend
 
     //! The pass on @p target, or on the window's acquired image when it is null.
     [[nodiscard]] Pass _passOn(const Target *target) const;
-    //! Opens another secondary buffer for what follows in this pass; _closeSecondary() queues it for endPass().
+    //! Opens another buffer for what follows in this pass: the frame's own, or with PassContents::Secondary a secondary
+    //! one that _closeSecondary() queues for endPass().
     void _openSecondary();
     void _closeSecondary();
 
@@ -247,6 +248,10 @@ class VulkanBackend final : public gpu::IGpuBackend
     void _flush(const gpu::FrameArena &arena) const;
     [[nodiscard]] VkDescriptorSet _blockSet(gpu::ArenaBlock &block, BlockUse use) const;
     [[nodiscard]] static VkBuffer _blockBuffer(const gpu::ArenaBlock &block) noexcept;
+    //! Runs @p create, turning the AuraException an allocation that failed throws into a logged false.
+    template <typename Create> [[nodiscard]] bool _created(const char *what, usize bytes, Create &&create);
+    //! Records a copy of @p bytes into @p buffer at @p offset into the upload batch.
+    void _copyIn(VkBuffer buffer, usize offset, std::span<const std::byte> bytes);
     //! @p buffers at bindings 0 and up as @p type; each shows at most @p maxBytes.
     [[nodiscard]] VkDescriptorSet _bufferSet(Sets &cache, VkDescriptorSetLayout layout, VkDescriptorType type,
                                              std::span<const BufferHandle> buffers, VkDeviceSize maxBytes);
@@ -269,6 +274,18 @@ class VulkanBackend final : public gpu::IGpuBackend
     gpu::GpuLimits _limits;
     usize _minDrawsToThread = 0;
     usize _minDrawsPerChunk = 1;
+    /**
+     * Where a pass' commands go. A secondary buffer costs an allocation, a begin, an end and an execute, and on tilers
+     * more than that, so only workers record into them where the device lets a pass mix the two.
+     * https://docs.vulkan.org/samples/latest/samples/performance/command_buffer_usage/README.html
+     */
+    enum class PassContents : u8
+    {
+        Inline,    //!< No workers: everything in the frame's own buffer.
+        Mixed,     //!< VK_KHR_maintenance7: inline, with the workers' secondary buffers executed where they were made.
+        Secondary, //!< Workers but no maintenance7: everything in secondary buffers, as a pass cannot mix them.
+    };
+    PassContents _contents = PassContents::Secondary;
 
     //! In the order they are made; close() takes them down in the opposite one.
     std::unique_ptr<VkInstanceManager> _instance;

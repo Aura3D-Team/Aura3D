@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <functional>
 #include <span>
 #include <string>
@@ -71,7 +72,7 @@ class WgpuDevice
     //! The driver took the device away (a reset, an unplugged GPU); nothing drawn from here on is shown.
     [[nodiscard]] bool lost() const noexcept
     {
-        return _lost;
+        return _lost.load(std::memory_order_acquire);
     }
 
     /// Submits @p commands as one frame, then waits until the GPU is at most kFramesInFlight frames behind.
@@ -116,7 +117,9 @@ class WgpuDevice
     Ref<WGPUDevice> _device;
     Ref<WGPUQueue> _queue;
     WGPULimits _limits{};
-    bool _lost = false;
+    //! Set by the device-lost callback, which may run on any thread (WGPUCallbackMode_AllowSpontaneous), while the
+    //! render thread reads it: https://webgpu-native.github.io/webgpu-headers/Asynchronous-Operations.html
+    std::atomic<bool> _lost{false};
     //! The submission that ended each of the last frames, oldest at _frame.
     std::array<u64, kFramesInFlight> _submissions{};
     u64 _frame = 0;

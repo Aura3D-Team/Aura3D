@@ -4,6 +4,7 @@
 #include <array>
 
 #include "aura/Core/AuraException/AuraException.h"
+#include "aura/Core/JobSystem/JobSystem.h"
 #include "aura/Core/Profiling/FrameProfiler.h"
 #include "aura/aura.h"
 
@@ -50,6 +51,10 @@ void VulkanBackend::open(wma::IWindowManager &window, AuraSettings &settings, co
     _minDrawsToThread = static_cast<usize>(settings.get(setting::vulkanMinDrawsToThread));
     _minDrawsPerChunk = static_cast<usize>(settings.get(setting::vulkanMinDrawsPerChunk));
     _openDevice(settings);
+    const bool workers = _jobs && _jobs->workerCount() > 1;
+    _contents = !workers                              ? PassContents::Inline
+                : _deviceManager->mixedPassContents() ? PassContents::Mixed
+                                                      : PassContents::Secondary;
     _openResources(settings);
     _windowFormats = {.depth = kDepthFormat,
                       .samples = resolveSampleCount(settings.get(setting::rendererMsaa),
@@ -66,13 +71,15 @@ void VulkanBackend::_openDevice(AuraSettings &settings)
                        .vkInstanceExtensions = _window->getVulkanExtensions(),
                        .vkValidationLayers = {"VK_LAYER_KHRONOS_validation"}},
         settings.get(setting::vulkanValidation));
+    //! Before the device, which is chosen for being able to show it.
+    _createSurface();
     _deviceManager = std::make_unique<VkDeviceManager>(
         _instance->getVkInstance(), VkDeviceData{.vkDeviceExtensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME},
                                                  .vkEnabledLayers = {},
                                                  .concurrentQueueFlags = {},
-                                                 .exclusiveQueueFlags = kQueue});
+                                                 .exclusiveQueueFlags = kQueue,
+                                                 .presentTo = *_surface->getSurface()});
     _device = *_deviceManager->getDevice();
-    _createSurface();
 
     VulkanMemoryManager::Config memory = VulkanMemoryManager::loadConfig(&settings);
     memory.bufferDeviceAddress = memory.bufferDeviceAddress && _deviceManager->supportsBufferDeviceAddress();
@@ -132,21 +139,23 @@ gpu::GpuLimits VulkanBackend::_queryLimits() const
     const VkPhysicalDeviceProperties *properties = nullptr;
     vmaGetPhysicalDeviceProperties(_memory->getAllocator(), &properties);
     const VkPhysicalDeviceLimits &device = properties->limits;
+    VkPhysicalDeviceVulkan13Properties vk13{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
+    VkPhysicalDeviceProperties2 all{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &vk13};
+    vkGetPhysicalDeviceProperties2(*_deviceManager->getPhysicalDevice(), &all);
     return {
         .uniformAlignment = static_cast<u32>(device.minUniformBufferOffsetAlignment),
         .textureSize = device.maxImageDimension2D,
         .textures = kBindlessTextures,
         .materials = VkBindlessTable::kMaterials,
         .coverage = true,
-        .pipeline = {.textures = std::min({device.maxPerStageDescriptorSamplers,
-                                           device.maxPerStageDescriptorSampledImages, device.maxDescriptorSetSamplers,
-                                           device.maxDescriptorSetSampledImages}),
-                     //! One is the Constants.
-                     .buffers = std::min(device.maxPerStageDescriptorUniformBuffers,
-                                         device.maxDescriptorSetUniformBuffers) -
-                                1,
-                     .constantBytes = gpu::kConstantWindow,
-                     .bufferBytes = device.maxUniformBufferRange},
+        .bufferSize = vk13.maxBufferSize,
+        .pipeline =
+            {.textures = std::min({device.maxPerStageDescriptorSamplers, device.maxPerStageDescriptorSampledImages,
+                                   device.maxDescriptorSetSamplers, device.maxDescriptorSetSampledImages}),
+             //! One is the Constants.
+             .buffers = std::min(device.maxPerStageDescriptorUniformBuffers, device.maxDescriptorSetUniformBuffers) - 1,
+             .constantBytes = gpu::kConstantWindow,
+             .bufferBytes = device.maxUniformBufferRange},
     };
 }
 
@@ -399,9 +408,17 @@ bool VulkanBackend::beginPass(RenderTargetHandle handle, const glm::vec4 &clear)
         .storeOp = coloured ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE,
         .clearValue = {.depthStencil = {1.0f, 0}},
     };
+#ifdef VK_KHR_maintenance7
+    constexpr VkRenderingFlags kMixed = VK_RENDERING_CONTENTS_INLINE_BIT_KHR;
+#else
+    constexpr VkRenderingFlags kMixed = 0; //!< Never used: the device manager reports no maintenance7.
+#endif
+    constexpr std::array kContents{VkRenderingFlags{0},
+                                   VkRenderingFlags{kMixed | VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT},
+                                   VkRenderingFlags{VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT}};
     const VkRenderingInfo rendering{
         .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-        .flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT,
+        .flags = kContents[static_cast<usize>(_contents)],
         .renderArea = {{0, 0}, _pass.extent},
         .layerCount = 1,
         .colorAttachmentCount = _pass.formats.colourCount(),
@@ -415,6 +432,13 @@ bool VulkanBackend::beginPass(RenderTargetHandle handle, const glm::vec4 &clear)
 
 void VulkanBackend::_openSecondary()
 {
+    //! A fresh recorder either way: nothing bound in the frame's buffer survives executing secondary ones.
+    //! https://docs.vulkan.org/spec/latest/chapters/cmdbuffers.html#vkCmdExecuteCommands
+    if (_contents != PassContents::Secondary)
+    {
+        _recorder = {_frames[_slot].commands, _pass.extent};
+        return;
+    }
     const VkCommandBuffer cmd = _commands->acquireSecondaryCommandBuffer(_slot);
     VkCommandManager::beginSecondaryCommandBuffer(cmd, _pass.formats);
     _recorder = {cmd, _pass.extent};
@@ -422,8 +446,11 @@ void VulkanBackend::_openSecondary()
 
 void VulkanBackend::_closeSecondary()
 {
-    VkCommandManager::endCommandBuffer(_recorder.get());
-    _secondaries.push_back(_recorder.get());
+    if (_contents == PassContents::Secondary)
+    {
+        VkCommandManager::endCommandBuffer(_recorder.get());
+        _secondaries.push_back(_recorder.get());
+    }
     _recorder = {};
 }
 
@@ -431,7 +458,8 @@ void VulkanBackend::endPass()
 {
     _closeSecondary();
     const VkCommandBuffer cmd = _frames[_slot].commands;
-    vkCmdExecuteCommands(cmd, static_cast<u32>(_secondaries.size()), _secondaries.data());
+    if (!_secondaries.empty())
+        vkCmdExecuteCommands(cmd, static_cast<u32>(_secondaries.size()), _secondaries.data());
     _secondaries.clear();
     vkCmdEndRendering(cmd);
 

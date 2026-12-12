@@ -30,8 +30,27 @@ namespace
  *    table, of which the specification promises a hundred times as much wherever it promises the features.
  *    https://docs.vulkan.org/samples/latest/samples/extensions/descriptor_indexing/README.html
  */
-[[nodiscard]] std::string missingRequirement(VkPhysicalDevice device)
+[[nodiscard]] bool hasExtensions(VkPhysicalDevice device, const std::vector<const char *> &wanted)
 {
+    u32 count = 0;
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> offered(count);
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &count, offered.data());
+    std::set<std::string> missing(wanted.begin(), wanted.end());
+    for (const VkExtensionProperties &extension : offered)
+        missing.erase(extension.extensionName);
+    return missing.empty();
+}
+
+[[nodiscard]] std::string missingRequirement(VkPhysicalDevice device, const VkDeviceData &wanted)
+{
+    //! Checked here rather than after the choice, so that a GPU that cannot show the window (one of two in a laptop) is
+    //! passed over for one that can, instead of taking the whole backend down.
+    if (!hasExtensions(device, wanted.vkDeviceExtensions))
+        return "the device extensions it needs (VK_KHR_swapchain)";
+    if (VkQueueManager::findQueueFamilyIndex(device, wanted.exclusiveQueueFlags, wanted.presentTo) == UINT32_MAX)
+        return "a queue that draws, computes and presents to this window";
+
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(device, &properties);
     if (properties.apiVersion < VK_API_VERSION_1_3)
@@ -63,6 +82,13 @@ namespace
 }
 
 } // namespace
+
+VkPhysicalDeviceFeatures chosenFeatures(const VkPhysicalDeviceFeatures &supported) noexcept
+{
+    return {.drawIndirectFirstInstance = supported.drawIndirectFirstInstance,
+            .samplerAnisotropy = supported.samplerAnisotropy,
+            .shaderSampledImageArrayDynamicIndexing = VK_TRUE};
+}
 
 VkDeviceManager::VkDeviceManager(VkInstance *vkInstance, VkDeviceData vkDeviceData)
     : _vkInstance(vkInstance), _vkDeviceCreationData(std::move(vkDeviceData)), _deviceInfo(), _device(VK_NULL_HANDLE),
@@ -120,7 +146,7 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
         INK_VERBOSE << "Device ID: " << deviceProperties.deviceID;
         INK_VERBOSE << "Device Type: " << deviceProperties.deviceType;
 
-        if (const std::string missing = missingRequirement(device); !missing.empty())
+        if (const std::string missing = missingRequirement(device, _vkDeviceCreationData); !missing.empty())
         {
             INK_VERBOSE << "Skipped: no " << missing;
             rejected += std::string(rejected.empty() ? "" : "; ") + deviceProperties.deviceName + " has no " + missing;
@@ -178,12 +204,10 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
     INK_INFO << "GPU: " << _deviceProperties.deviceName;
     INK_VERBOSE << "-------------------------------------------------------------------------------";
 
-    result = _checkDeviceExtensionSupport(_vkDeviceCreationData.vkDeviceExtensions);
-    VK_RESULT_CHECK(result);
-
     if (_vkDeviceCreationData.exclusiveQueueFlags != 0)
     {
-        _vkQueueManager.pushQueueInfo(_physicalDevice, _vkDeviceCreationData.exclusiveQueueFlags, 1.0f);
+        _vkQueueManager.pushQueueInfo(_physicalDevice, _vkDeviceCreationData.exclusiveQueueFlags, 1.0f,
+                                      _vkDeviceCreationData.presentTo);
     }
 
     f32 priority = 0.95f;
@@ -198,9 +222,22 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
     // See supportsBufferDeviceAddress()'s doc comment.
     VkPhysicalDeviceVulkan12Features supportedVk12Features{.sType =
                                                                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    //! A pass then records inline and executes secondary buffers only where draws were recorded on workers. Older
+    //! headers (the NDK's) do not know the extension, and a build with them goes without.
+    //! https://docs.vulkan.org/refpages/latest/refpages/source/VkRenderingFlagBits.html
+#ifdef VK_KHR_maintenance7
+    const bool hasMaintenance7 = hasExtensions(_physicalDevice, {VK_KHR_MAINTENANCE_7_EXTENSION_NAME});
+    VkPhysicalDeviceMaintenance7FeaturesKHR supportedMaintenance7{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_7_FEATURES_KHR};
+    if (hasMaintenance7)
+        supportedVk12Features.pNext = &supportedMaintenance7;
+#endif
     VkPhysicalDeviceFeatures2 supportedFeatures2{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
                                                  .pNext = &supportedVk12Features};
     vkGetPhysicalDeviceFeatures2(_physicalDevice, &supportedFeatures2);
+#ifdef VK_KHR_maintenance7
+    _mixedPassContents = hasMaintenance7 && supportedMaintenance7.maintenance7 == VK_TRUE;
+#endif
     _bufferDeviceAddressSupported = supportedVk12Features.bufferDeviceAddress == VK_TRUE;
     const bool anisotropy = supportedFeatures2.features.samplerAnisotropy == VK_TRUE;
 
@@ -214,6 +251,16 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
     VkPhysicalDeviceVulkan13Features enabledVk13Features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
                                                          .synchronization2 = VK_TRUE,
                                                          .dynamicRendering = VK_TRUE};
+    std::vector<const char *> extensions = _vkDeviceCreationData.vkDeviceExtensions;
+#ifdef VK_KHR_maintenance7
+    VkPhysicalDeviceMaintenance7FeaturesKHR enabledMaintenance7{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_7_FEATURES_KHR, .maintenance7 = VK_TRUE};
+    if (_mixedPassContents)
+    {
+        enabledVk13Features.pNext = &enabledMaintenance7;
+        extensions.push_back(VK_KHR_MAINTENANCE_7_EXTENSION_NAME);
+    }
+#endif
     VkPhysicalDeviceVulkan12Features enabledVk12Features{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
         .pNext = &enabledVk13Features,
@@ -225,9 +272,10 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
         .bufferDeviceAddress = _bufferDeviceAddressSupported ? VK_TRUE : VK_FALSE};
 
     VkPhysicalDeviceFeatures2 enabledFeatures2{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-                                               .pNext = &enabledVk12Features};
-    enabledFeatures2.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
-    enabledFeatures2.features.samplerAnisotropy = anisotropy ? VK_TRUE : VK_FALSE;
+                                               .pNext = &enabledVk12Features,
+                                               .features = chosenFeatures(supportedFeatures2.features)};
+    if (!enabledFeatures2.features.drawIndirectFirstInstance)
+        INK_WARN << "Vulkan: no drawIndirectFirstInstance on this device; DrawIndexedIndirect::firstInstance must be 0";
     if (anisotropy)
     {
         VkPhysicalDeviceProperties properties{};
@@ -242,8 +290,8 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
     _deviceInfo.pQueueCreateInfos = vkDeviceQueueCreateInfos.data();
     _deviceInfo.enabledLayerCount = static_cast<u32>(_vkDeviceCreationData.vkEnabledLayers.size());
     _deviceInfo.ppEnabledLayerNames = _vkDeviceCreationData.vkEnabledLayers.data();
-    _deviceInfo.enabledExtensionCount = static_cast<u32>(_vkDeviceCreationData.vkDeviceExtensions.size());
-    _deviceInfo.ppEnabledExtensionNames = _vkDeviceCreationData.vkDeviceExtensions.data();
+    _deviceInfo.enabledExtensionCount = static_cast<u32>(extensions.size());
+    _deviceInfo.ppEnabledExtensionNames = extensions.data();
     _deviceInfo.pEnabledFeatures = nullptr; //! No need to be &_deviceFeatures;
 
     //! Paired with the vkDestroyDevice in the destructor; see
@@ -252,7 +300,8 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
     VK_RESULT_CHECK(result);
     loader::deviceCreated(*_vkInstance, _device);
 
-    u32 familyIndex = _vkQueueManager.findQueueFamilyIndex(_physicalDevice, _vkDeviceCreationData.exclusiveQueueFlags);
+    u32 familyIndex = _vkQueueManager.findQueueFamilyIndex(_physicalDevice, _vkDeviceCreationData.exclusiveQueueFlags,
+                                                           _vkDeviceCreationData.presentTo);
     _vkQueueManager.setupQueue(_device, familyIndex, _vkDeviceCreationData.exclusiveQueueFlags);
     for (const VkQueueFlags &f : _vkDeviceCreationData.concurrentQueueFlags)
     {
@@ -281,31 +330,6 @@ VkDeviceData *VkDeviceManager::getDeviceCreationData()
 VkQueueManager *VkDeviceManager::getQueueManager()
 {
     return &_vkQueueManager;
-}
-
-VkBool32 VkDeviceManager::physicalDeviceHasQueueSurfaceSupport(VkSurfaceManager vkSurfaceManager,
-                                                               const VkQueueFlags flags)
-{
-    return vkSurfaceManager.getQueuePhysicalDeviceSurfaceSupport(
-        _physicalDevice, _vkQueueManager.getQueues(flags).front()->vkDeviceQueueCreateInfo.queueFamilyIndex);
-}
-
-VkResult VkDeviceManager::_checkDeviceExtensionSupport(std::vector<const char *> exts) const
-{
-    u32 extensionCount = 0;
-    vkEnumerateDeviceExtensionProperties(_physicalDevice, nullptr, &extensionCount, nullptr);
-
-    std::vector<VkExtensionProperties> availableExtensions(extensionCount);
-    vkEnumerateDeviceExtensionProperties(_physicalDevice, nullptr, &extensionCount, availableExtensions.data());
-
-    std::set<std::string> requiredExtensions(exts.begin(), exts.end());
-
-    for (const VkExtensionProperties &extension : availableExtensions)
-    {
-        requiredExtensions.erase(extension.extensionName);
-    }
-
-    return requiredExtensions.empty() ? VK_SUCCESS : VK_ERROR_EXTENSION_NOT_PRESENT;
 }
 
 VkSampleCountFlagBits VkDeviceManager::getMaxUsableSampleCount() const

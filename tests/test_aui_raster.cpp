@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "StubRenderer.h"
 #include "TestUtils.h"
 #include "WindowTestUtils.h"
 #include "aura/Renderer/IRenderer.h"
@@ -22,7 +23,7 @@ using namespace aura3d::ui;
 namespace
 {
 
-class CaptureRenderer final : public IRenderer
+class CaptureRenderer final : public test::StubRenderer
 {
   public:
     struct Batch
@@ -31,17 +32,6 @@ class CaptureRenderer final : public IRenderer
         usize count = 0;
         TextureHandle texture;
     };
-    struct Texture
-    {
-        u32 width = 0;
-        u32 height = 0;
-        std::vector<u8> rgba;
-        bool coverageOnly = false;
-    };
-
-    CaptureRenderer() : IRenderer(wma::WindowDetails{})
-    {
-    }
 
     void drawBatch(std::span<const gfx::BatchVertex> vertices, std::span<const u32>, TextureHandle texture,
                    gfx::BatchSpace space = gfx::BatchSpace::Screen) override
@@ -53,35 +43,16 @@ class CaptureRenderer final : public IRenderer
     }
     usize sceneBatches = 0;
 
-    TextureHandle createTexture(const TextureDesc &desc, std::span<const std::byte> pixels) override
-    {
-        const auto handle = ++_next;
-        Texture &texture = textures[handle];
-        texture = {desc.width, desc.height, {}, desc.format == TextureFormat::Coverage8};
-        texture.rgba.resize(usize(desc.width) * desc.height * bytesPerTexel(desc.format));
-        if (!pixels.empty())
-            updateTextureRegion(handle, 0, 0, desc.width, desc.height, reinterpret_cast<const u8 *>(pixels.data()));
-        return handle;
-    }
-
-    void updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *pixels) override
-    {
-        auto &texture = textures.at(handle);
-        const usize texel = texture.coverageOnly ? 1 : 4;
-        for (u32 row = 0; row < height; ++row)
-            std::copy_n(pixels + usize(row) * width * texel, width * texel,
-                        texture.rgba.data() + (usize(y + row) * texture.width + x) * texel);
-    }
-
     [[nodiscard]] glm::vec4 sample(const Texture &texture, glm::vec2 uv) const
     {
         const auto texel = [&texture](i32 x, i32 y)
         {
             x = std::clamp(x, 0, i32(texture.width) - 1);
             y = std::clamp(y, 0, i32(texture.height) - 1);
-            if (texture.coverageOnly)
-                return glm::vec4{1, 1, 1, static_cast<f32>(texture.rgba[usize(y) * texture.width + usize(x)]) / 255.0f};
-            const u8 *p = texture.rgba.data() + (usize(y) * texture.width + usize(x)) * 4;
+            if (texture.texelBytes == 1)
+                return glm::vec4{1, 1, 1,
+                                 static_cast<f32>(texture.texels[usize(y) * texture.width + usize(x)]) / 255.0f};
+            const u8 *p = texture.texels.data() + (usize(y) * texture.width + usize(x)) * 4;
             return glm::vec4{p[0], p[1], p[2], p[3]} / 255.0f;
         };
         const glm::vec2 t = uv * glm::vec2{texture.width, texture.height} - 0.5f;
@@ -125,68 +96,6 @@ class CaptureRenderer final : public IRenderer
 
     std::vector<Batch> batches;
     std::vector<gfx::BatchVertex> quads;
-    std::unordered_map<TextureHandle, Texture> textures;
-
-    // Everything below is inert: the UI never calls it.
-    void endRenderPass() override
-    {
-    }
-    void setTransform(const gfx::TransformUBO &) override
-    {
-    }
-    void drawIndexed(u32, u32) override
-    {
-    }
-    void draw(u32, u32) override
-    {
-    }
-    void setClearColor(f32, f32, f32, f32) override
-    {
-    }
-    wma::IWindowManager *getWindowManager() override
-    {
-        return nullptr;
-    }
-    void initialize(AuraSettings *, const JobSystem *) override
-    {
-    }
-    void handleWindowChanges() override
-    {
-    }
-    void cleanup() override
-    {
-    }
-    VertexBufferHandle createVertexBuffer(std::vector<gfx::Vertex3D> &&) override
-    {
-        return {};
-    }
-    IndexBufferHandle createIndexBuffer(std::vector<u16> &&) override
-    {
-        return {};
-    }
-    IndexBufferHandle createIndexBuffer(std::vector<u32> &&) override
-    {
-        return {};
-    }
-    RendererChoice getBackendType() const override
-    {
-        return RendererChoice::SOFTWARE;
-    }
-
-  private:
-    FrameReach _acquireFrame() override
-    {
-        return FrameReach::WindowReady;
-    }
-    bool _presentFrame() override
-    {
-        return true;
-    }
-    void _openRenderPass() override
-    {
-    }
-
-    TextureHandle _next{0};
 };
 
 /// sRGB-encodes like the swapchain does, so the file shows what the user sees.
@@ -333,7 +242,7 @@ void fontSizeCoverageBudget()
     backend.submit();
     usize textureBytes = 0;
     for (const auto &[handle, texture] : renderer.textures)
-        textureBytes += texture.rgba.size();
+        textureBytes += texture.texels.size();
     AURA_CHECK(shaper.pageCount() == 11 && renderer.batches.size() == 1 && renderer.sceneBatches == 0,
                "eleven independently rasterized font sizes submit one overlay draw call");
     AURA_CHECK(textureBytes == usize{1024} * 1024, "eleven font sizes use a single 1 MiB coverage texture");

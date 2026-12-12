@@ -76,7 +76,12 @@ class WgpuPipelines
     struct Modules
     {
         Ref<WGPUShaderModule> scene;
-        Ref<WGPUShaderModule> batch;
+        Ref<WGPUShaderModule> batch; //!< Also holds vs_quad.
+
+        [[nodiscard]] bool complete() const noexcept
+        {
+            return scene && batch;
+        }
     };
 
     [[nodiscard]] Modules _compile(const gpu::EngineShaders &shaders) const;
@@ -86,8 +91,7 @@ class WgpuPipelines
     Layouts _layouts;
     Ref<WGPUPipelineLayout> _sceneLayout;
     Ref<WGPUPipelineLayout> _batchLayout;
-    Modules _shaders;
-    gpu::PerPass<PassFormats, Set> _sets;
+    gpu::EnginePipelines<PassFormats, Modules, Set> _engine;
 };
 
 } // namespace webgpu

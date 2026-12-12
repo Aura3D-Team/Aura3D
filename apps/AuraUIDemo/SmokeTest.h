@@ -103,16 +103,18 @@ inline int smokeTest(UIView &ui, IRenderer &renderer, TabView &tabs)
 
         tabs.current = 1;
         frame();
-        auto *dropdown = galleryWidget<Dropdown>(*root.content(),
-                                                 [](const Dropdown &candidate)
-                                                 {
-                                                     return candidate.items().size() == 4;
-                                                 });
+        //! The backend picker, told from the preset one by what it lists rather than how many: both have three.
+        auto *dropdown =
+            galleryWidget<Dropdown>(*root.content(),
+                                    [](const Dropdown &candidate)
+                                    {
+                                        return !candidate.items().empty() && candidate.items().front() == "Vulkan";
+                                    });
         require(dropdown != nullptr, "dropdown present");
         click(*dropdown);
         require(dropdown->isOpen(), "dropdown opens");
         Widget *list = root.overlay().topmost();
-        require(list && list->childCount() == 4, "dropdown rows render");
+        require(list && list->childCount() == dropdown->items().size(), "dropdown rows render");
         click(list->childAt(1));
         require(dropdown->selected.get() == 1 && !dropdown->isOpen(), "dropdown selection and dismissal");
         dropdown->requestFocus();

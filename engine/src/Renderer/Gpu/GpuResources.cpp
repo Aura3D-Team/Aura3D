@@ -1,6 +1,7 @@
 #include "aura/Renderer/Gpu/GpuRenderer.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -154,13 +155,31 @@ TextureHandle GpuRenderer::_colour(TextureHandle handle)
 
 MaterialHandle GpuRenderer::createMaterial(const Material &material)
 {
-    const MaterialHandle handle = IRenderer::createMaterial(material);
+    //! Handle n is the backend's material n, and the backend has none before initialize() makes the default one: a
+    //! handle given out now would name the wrong material ever after. Refused, as every other create call is.
     if (_state == State::Closed)
-        return handle;
+    {
+        INK_ERROR << "createMaterial: the renderer is not initialized";
+        return {};
+    }
+    const MaterialHandle handle = IRenderer::createMaterial(material);
     if (handle.value() < _backend->limits().materials)
-        _backend->createMaterial(materialUniforms(material), {_colour(material.normalMap),
-                                                              _colour(material.metallicRoughness),
-                                                              _colour(material.emissiveMap)});
+    {
+        //! A map the engine's shaders cannot sample is bound as white; its flag goes too, or the shader would read
+        //! white as a normal or a roughness of 1.
+        gfx::MaterialUniforms uniforms = materialUniforms(material);
+        const std::array given{material.normalMap, material.metallicRoughness, material.emissiveMap};
+        constexpr std::array kFlags{gfx::MaterialUniforms::kNormalMap, gfx::MaterialUniforms::kMetallicRoughnessMap,
+                                    gfx::MaterialUniforms::kEmissiveMap};
+        std::array<TextureHandle, 3> maps{};
+        for (usize i = 0; i < maps.size(); ++i)
+        {
+            maps[i] = _colour(given[i]);
+            if (maps[i] != given[i])
+                uniforms.maps &= ~kFlags[i];
+        }
+        _backend->createMaterial(uniforms, maps);
+    }
     else
         INK_WARN << "createMaterial: material " << handle.value() << " is past the " << _backend->limits().materials
                  << " this device keeps; it draws with the default one's factors";
@@ -194,8 +213,17 @@ RenderTargetHandle GpuRenderer::createRenderTarget(const RenderTargetDesc &desc)
 bool GpuRenderer::resizeRenderTarget(RenderTargetHandle handle, u32 width, u32 height)
 {
     Target *target = _targets.find(handle);
-    if (!target || _state == State::InPass || !_validSize("resizeRenderTarget", width, height))
+    if (!target || !_validSize("resizeRenderTarget", width, height))
         return false;
+    //! A frame being recorded may already refer to the old images: destroying them would invalidate its command buffer,
+    //! and once submitted they live until it completes.
+    //!   https://docs.vulkan.org/spec/latest/chapters/cmdbuffers.html#commandbuffers-lifecycle
+    //!   https://docs.vulkan.org/spec/latest/chapters/resources.html#VUID-vkDestroyImage-image-01000
+    if (_state != State::Idle)
+    {
+        INK_ERROR << "resizeRenderTarget: between frames only, as the frame being recorded may use the old images";
+        return false;
+    }
     if (target->desc.width == width && target->desc.height == height)
         return true;
     RenderTargetDesc desc = target->desc;
@@ -247,6 +275,12 @@ bool GpuRenderer::readPixels(RenderTargetHandle handle, std::span<u8> rgba)
 
 BufferHandle GpuRenderer::createBuffer(usize bytes, std::span<const std::byte> initial)
 {
+    if (_state != State::Closed && bytes > _backend->limits().bufferSize)
+    {
+        INK_ERROR << "createBuffer: " << bytes << " bytes; this device's largest buffer is "
+                  << _backend->limits().bufferSize;
+        return {};
+    }
     if (_state == State::Closed || bytes == 0 || initial.size() > bytes || !_backend->createBuffer(bytes, initial))
         return {};
     return _buffers.add(bytes);

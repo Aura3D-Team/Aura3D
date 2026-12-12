@@ -5,12 +5,13 @@
 
 #include <vulkan/vulkan.h>
 
-/// On Linux libvulkan is opened at run time, not linked: a machine without a Vulkan loader loses this backend
-/// (RendererFactory falls back to WebGPU, then software) instead of the program failing before main(). The entry
-/// points are then pointers in namespace aura3d named like the functions, so engine code calls them unqualified and
-/// a program that also links libvulkan keeps its own vkCreateInstance & co. The library is built with
-/// VK_NO_PROTOTYPES, so a call missing from VkSymbols.inc fails to compile. Other platforms link Vulkan and the
-/// loader functions are no-ops.
+/// On Linux and Android libvulkan is opened at run time, not linked: a machine without a Vulkan loader loses this
+/// backend (RendererFactory falls back to WebGPU, then software) instead of the program failing before main(). The
+/// entry points are then pointers in namespace aura3d named like the functions, so engine code calls them unqualified
+/// and a program that also links libvulkan keeps its own vkCreateInstance & co. The library is built with
+/// VK_NO_PROTOTYPES, so a call missing from VkSymbols.inc fails to compile. On Android it is also how the Vulkan 1.3
+/// entry points are reached at all: the NDK's libvulkan for the API levels supported does not export them. Other
+/// platforms link Vulkan and the loader functions are no-ops.
 namespace aura3d
 {
 

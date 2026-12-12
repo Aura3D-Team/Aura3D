@@ -1,6 +1,7 @@
 #include "aura/Renderer/Vulkan/VkAura/VkPipelines/VkPipelines.h"
 
 #include <array>
+#include <functional>
 #include <string_view>
 
 #include "aura/Core/AuraException/AuraException.h"
@@ -173,8 +174,7 @@ VkPipelines::VkPipelines(VkDevice device, VkPipelineCache cache, VkDescriptorSet
     _instanceLayout = createSetLayout(device, {&instances, 1});
     _layout = createPipelineLayout(device, std::array{_frameLayout.get(), bindless, _instanceLayout.get()},
                                    kDrawConstantBytes);
-    _shaders = _compile({scene_vulkan, batch_vulkan});
-    if (!_shaders.scene || !_shaders.batch)
+    if (!_engine.load(_compile({scene_vulkan, batch_vulkan})))
         throw AuraException("Vulkan: the built-in shaders do not compile on this device");
 }
 
@@ -206,25 +206,13 @@ VkPipelines::Set VkPipelines::_build(const Modules &modules, const PassFormats &
 
 const VkPipelines::Set *VkPipelines::find(const PassFormats &formats)
 {
-    const Set *made = _sets.find(formats);
-    if (!made)
-        made = &_sets.add(formats, _build(_shaders, formats));
-    return made->complete() ? made : nullptr;
+    return _engine.find(formats, std::bind_front(&VkPipelines::_build, this));
 }
 
 bool VkPipelines::reload(const gpu::EngineShaders &shaders)
 {
     //! Everything is built before anything running is replaced.
-    Modules modules = _compile(shaders);
-    if (!modules.scene || !modules.batch)
-        return false;
-    gpu::PerPass<PassFormats, Set> sets;
-    for (const auto &[formats, running] : _sets.entries())
-        if (const Set &built = sets.add(formats, _build(modules, formats)); !built.complete())
-            return false;
-    _shaders = std::move(modules);
-    _sets = std::move(sets);
-    return true;
+    return _engine.reload(_compile(shaders), std::bind_front(&VkPipelines::_build, this));
 }
 
 } // namespace vk

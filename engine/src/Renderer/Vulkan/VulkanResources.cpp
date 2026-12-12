@@ -17,7 +17,10 @@ namespace
 
 // NOLINTBEGIN(bugprone-signed-bitwise): Vulkan flag bits are C enums.
 //! Read by the GPU where it lies, so write-combined device memory where there is any: a draw that fetches its vertices
-//! from system RAM waits on PCIe for every one.
+//! from system RAM waits on PCIe for every one. Measured with `benchmark_runtime vulkan arena` (12.8 MB a frame, RTX
+//! 4060 laptop): system RAM writes 3.3x faster on the CPU, but the frame takes 24% longer. Measure again before
+//! changing it.
+//! https://gpuopen-librariesandsdks.github.io/VulkanMemoryAllocator/html/usage_patterns.html#usage_patterns_advanced_data_uploading
 constexpr VmaAllocationCreateFlags kStreamed =
     VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
 constexpr VkBufferUsageFlags kArenaUsage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -66,47 +69,124 @@ void VulkanBackend::_flush(const gpu::FrameArena &arena) const
                                                static_cast<const Block &>(*block).memory.allocation, 0, block->used));
 }
 
+//! Allocation fails with VK_ERROR_OUT_OF_DEVICE_MEMORY or _HOST_MEMORY, which VK_RESULT_CHECK throws; IGpuBackend makes
+//! that a logged failure, so an app sees an invalid handle.
+//! https://docs.vulkan.org/spec/latest/chapters/memory.html#vkAllocateMemory
+template <typename Create> bool VulkanBackend::_created(const char *what, usize bytes, Create &&create)
+{
+    try
+    {
+        create();
+        return true;
+    }
+    catch (const AuraException &error)
+    {
+        INK_ERROR << "Vulkan: no memory for " << what << " of " << bytes << " bytes: " << error.what();
+        return false;
+    }
+}
+
 bool VulkanBackend::createVertexBuffer(std::span<const gfx::Vertex3D> vertices)
 {
-    _vertexBuffers.add(_uploads->createBuffer(std::as_bytes(vertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
-    return true;
+    return _created("a vertex buffer", vertices.size_bytes(),
+                    [&]
+                    {
+                        _vertexBuffers.add(
+                            _uploads->createBuffer(std::as_bytes(vertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
+                    });
 }
 
 bool VulkanBackend::createIndexBuffer(std::span<const std::byte> indices, u32 indexBytes)
 {
-    _indexBuffers.add({_uploads->createBuffer(indices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT),
-                       indexBytes == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32});
-    return true;
+    return _created("an index buffer", indices.size(),
+                    [&]
+                    {
+                        _indexBuffers.add({_uploads->createBuffer(indices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT),
+                                           indexBytes == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32});
+                    });
 }
 
 bool VulkanBackend::createBuffer(usize bytes, std::span<const std::byte> initial)
 {
-    //! Mapped, so readBuffer() is a copy; the writers on the GPU order themselves with barriers.
-    AllocatedBuffer memory = _memory->createBuffer(
-        bytes, kBufferUsage, VK_SHARING_MODE_EXCLUSIVE, VMA_MEMORY_USAGE_AUTO,
-        VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
-    const std::span mapped{static_cast<std::byte *>(memory.mappedData), bytes};
-    std::ranges::copy(initial, mapped.begin());
-    std::ranges::fill(mapped.subspan(initial.size()), std::byte{0});
-    VK_RESULT_CHECK(vmaFlushAllocation(_memory->getAllocator(), memory.allocation, 0, VK_WHOLE_SIZE));
-    _buffers.add({.memory = memory, .bytes = bytes});
-    return true;
+    //! Device-local: kernels write it and draws read it, many times a frame, and over PCIe from system memory each
+    //! access would cross the bus. The CPU reaches it through copies, as for any GPU-only resource:
+    //! https://gpuopen-librariesandsdks.github.io/VulkanMemoryAllocator/html/usage_patterns.html#usage_patterns_gpu_only
+    return _created("a buffer", bytes,
+                    [&]
+                    {
+                        //! Whole words, so the fill below reaches the last byte as well.
+                        AllocatedBuffer memory = _memory->createDeviceLocalBuffer(gpu::alignUp(bytes, 4), kBufferUsage);
+                        try
+                        {
+                            //! Zeroed first, then the given bytes over it: a fill takes whole words only.
+                            //! https://docs.vulkan.org/spec/latest/chapters/copies.html#vkCmdFillBuffer
+                            const VkCommandBuffer cmd = _uploads->commands();
+                            vkCmdFillBuffer(cmd, memory.buffer, 0, VK_WHOLE_SIZE, 0);
+                            if (!initial.empty())
+                            {
+                                recordMemoryBarrier(cmd, kCopyWrites, kCopyWrites);
+                                _copyIn(memory.buffer, 0, initial);
+                            }
+                            recordMemoryBarrier(_uploads->commands(), kCopyWrites, kBufferUses);
+                        }
+                        catch (...)
+                        {
+                            _memory->destroyBuffer(memory);
+                            throw;
+                        }
+                        _buffers.add({.memory = memory, .bytes = bytes});
+                    });
+}
+
+void VulkanBackend::_copyIn(VkBuffer buffer, usize offset, std::span<const std::byte> bytes)
+{
+    //! Staged first: staging can submit the batch to make room, and the copy belongs in the batch after that.
+    const VkUploadQueue::Staged source = _uploads->stage(bytes);
+    const VkBufferCopy region{source.offset, offset, bytes.size()};
+    vkCmdCopyBuffer(_uploads->commands(), source.buffer, buffer, 1, &region);
 }
 
 void VulkanBackend::writeBuffer(BufferHandle handle, usize offset, std::span<const std::byte> bytes)
 {
+    //! Through the upload batch, which is submitted ahead of the next frame: after every use already submitted, by
+    //! queue order and the barrier, and before every later one, without the CPU waiting for the GPU.
+    //! https://docs.vulkan.org/spec/latest/chapters/synchronization.html#synchronization-submission-order
     const Buffer &buffer = _buffers[handle];
-    _queue->waitSubmitted();
-    std::memcpy(static_cast<std::byte *>(buffer.memory.mappedData) + offset, bytes.data(), bytes.size());
-    VK_RESULT_CHECK(vmaFlushAllocation(_memory->getAllocator(), buffer.memory.allocation, offset, bytes.size()));
+    const VkCommandBuffer cmd = _uploads->commands();
+    recordMemoryBarrier(cmd, {kBufferUses.stages, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT}, kCopyWrites);
+    _copyIn(buffer.memory.buffer, offset, bytes);
+    recordMemoryBarrier(_uploads->commands(), kCopyWrites, kBufferUses);
 }
 
 bool VulkanBackend::readBuffer(BufferHandle handle, usize offset, std::span<std::byte> out)
 {
+    //! Copied out after everything submitted and staged so far, as VkTextureStore::read() does for an image.
     const Buffer &buffer = _buffers[handle];
+    AllocatedBuffer readback;
+    if (!_created("a readback", out.size(),
+                  [&]
+                  {
+                      readback = _memory->createBuffer(out.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                                       VK_SHARING_MODE_EXCLUSIVE, VMA_MEMORY_USAGE_AUTO,
+                                                       VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
+                                                           VMA_ALLOCATION_CREATE_MAPPED_BIT);
+                  }))
+        return false;
+    INK_DEFER
+    {
+        _memory->destroyBuffer(readback);
+    };
+    const VkCommandBuffer cmd = _uploads->commands();
+    recordMemoryBarrier(cmd,
+                        {kBufferUses.stages, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT},
+                        {VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT});
+    const VkBufferCopy region{offset, 0, out.size()};
+    vkCmdCopyBuffer(cmd, buffer.memory.buffer, readback.buffer, 1, &region);
+    recordMemoryBarrier(cmd, kCopyWrites, {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT});
+    _uploads->flush();
     _queue->waitSubmitted();
-    VK_RESULT_CHECK(vmaInvalidateAllocation(_memory->getAllocator(), buffer.memory.allocation, offset, out.size()));
-    std::memcpy(out.data(), static_cast<const std::byte *>(buffer.memory.mappedData) + offset, out.size());
+    VK_RESULT_CHECK(vmaInvalidateAllocation(_memory->getAllocator(), readback.allocation, 0, VK_WHOLE_SIZE));
+    std::memcpy(out.data(), readback.mappedData, out.size());
     return true;
 }
 

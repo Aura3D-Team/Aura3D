@@ -78,7 +78,8 @@ class IRenderer
     virtual void initialize(AuraSettings *settings, const JobSystem *jobs) = 0;
     /// Releases everything, the window included. Every handle is invalid afterwards.
     virtual void cleanup() = 0;
-    /// Fits the window's images to its current size. A frame does this by itself after a resize.
+    /// Fits the window's images to its current size. A frame does this by itself after a resize. Between frames only;
+    /// never throws: images that cannot be rebuilt mark the surface lost, and the next frame makes a new one.
     virtual void handleWindowChanges() = 0;
 
     [[nodiscard]] virtual RendererChoice getBackendType() const = 0;
@@ -347,6 +348,7 @@ class IRenderer
     /// The index count to put in a DrawIndexedIndirect for @p mesh; 0 for an unknown mesh.
     [[nodiscard]] u32 meshIndexCount(MeshHandle mesh) const;
 
+    /// After initialize(), like every create call; the GPU backends return an invalid handle before it.
     virtual MaterialHandle createMaterial(const Material &material);
 
     /// Every light the built-in shaders use, replacing the last set; the first kMaxLights count. Until called, one

@@ -94,6 +94,10 @@ struct VkDeviceData
 
     std::vector<VkQueueFlags> concurrentQueueFlags;
     VkQueueFlags exclusiveQueueFlags;
+    //! The window's surface: a device is chosen only if its exclusive queue can present to it, and that queue is made
+    //! from a family that can.
+    //! https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html#vkGetPhysicalDeviceSurfaceSupportKHR
+    VkSurfaceKHR presentTo = VK_NULL_HANDLE;
 };
 
 /**

@@ -49,7 +49,7 @@ set(AURA_CPU_LEVEL "" CACHE STRING "x86-64 microarchitecture level for Release b
 option(AURA_STATIC_RUNTIME "Link libstdc++ and libgcc statically (Linux, GCC)" OFF)
 # Linux: open libvulkan with dlopen() instead of linking it, so a machine without a Vulkan loader falls back to
 # another backend instead of failing to start. Ignored on every other platform.
-option(AURA_VULKAN_DYNAMIC_LOADER "Open libvulkan at run time (Linux)" ON)
+option(AURA_VULKAN_DYNAMIC_LOADER "Open libvulkan at run time (Linux, Android)" ON)
 
 # Reports the CPU time drawMeshes() spends recording, averaged over 240 frames.
 # OFF by default: it is a profiling aid, not something a normal run should pay
@@ -268,7 +268,9 @@ endif()
 
 if(AURA_ENABLE_VULKAN)
     target_compile_definitions(Aura3D PUBLIC AURA_HAS_VULKAN)
-    if(AURA_VULKAN_DYNAMIC_LOADER AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Android as well: its libvulkan exports what the NDK's API level knows, which at the levels supported here stops
+    # short of the Vulkan 1.2 and 1.3 entry points the backend calls (vkCmdBeginRendering, vkQueueSubmit2...).
+    if(AURA_VULKAN_DYNAMIC_LOADER AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$")
         # VK_NO_PROTOTYPES: the entry points are the pointers in VkLoader.h, so a call missing from VkSymbols.inc
         # fails to compile rather than quietly pulling libvulkan back in. PRIVATE: consumers of the public headers
         # keep the prototypes, and link nothing they do not call.

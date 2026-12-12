@@ -41,6 +41,7 @@ void WebGpuBackend::open(wma::IWindowManager &window, AuraSettings &settings, co
     _limits = {
         .uniformAlignment = limits.minUniformBufferOffsetAlignment,
         .textureSize = limits.maxTextureDimension2D,
+        .bufferSize = limits.maxBufferSize,
         .pipeline = {.textures = std::min({limits.maxSampledTexturesPerShaderStage, limits.maxSamplersPerShaderStage,
                                            limits.maxBindingsPerBindGroup / 2, 32u}),
                      .buffers = limits.maxUniformBuffersPerShaderStage - 1, //!< One is the Constants.
@@ -78,6 +79,7 @@ void WebGpuBackend::close() noexcept
         _device->waitIdle();
 
     _materialGroups.clear();
+    _lastMaterial = {};
     _textureGroups.clear();
     _materials.clear();
     _customPipelines.clear();

@@ -64,7 +64,15 @@ Ref<WGPUTexture> WgpuTextureStore::_allocate(glm::uvec2 size, TextureFormat form
     descriptor.format = nativeFormat(format);
     descriptor.mipLevelCount = levels;
     descriptor.sampleCount = 1;
-    return Ref{wgpuDeviceCreateTexture(_device.device(), &descriptor)};
+    //! A texture the device has no memory for is an error object, not null: only an error scope tells.
+    Ref<WGPUTexture> texture;
+    if (!_device.accepted("a texture",
+                          [&]
+                          {
+                              texture = Ref{wgpuDeviceCreateTexture(_device.device(), &descriptor)};
+                          }))
+        texture.reset();
+    return texture;
 }
 
 bool WgpuTextureStore::create(const TextureDesc &desc, std::span<const std::byte> pixels)

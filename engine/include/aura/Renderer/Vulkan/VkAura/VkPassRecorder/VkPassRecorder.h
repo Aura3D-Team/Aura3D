@@ -18,10 +18,11 @@ namespace vk
 
 /**
  * @class VkPassRecorder
- * @brief A secondary command buffer inside a pass, which skips setting what is already set.
+ * @brief The command buffer a pass records into, the frame's own or a secondary one, skipping what is already set.
  *
  * What is bound stays bound until something replaces it, so a run of draws with one pipeline costs a draw command and
- * whatever differs. Nothing is inherited from the primary buffer or another secondary, hence one recorder for each:
+ * whatever differs. Nothing is inherited from the primary buffer or another secondary, nor survives executing one,
+ * hence one recorder for each stretch:
  * https://docs.vulkan.org/samples/latest/samples/performance/command_buffer_usage/README.html
  */
 class VkPassRecorder

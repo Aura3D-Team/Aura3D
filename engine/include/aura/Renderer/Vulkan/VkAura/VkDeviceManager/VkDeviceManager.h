@@ -15,6 +15,18 @@ namespace vk
 {
 
 /**
+ * @brief The Vulkan 1.0 features the backend turns on, from what @p supported offers.
+ *
+ *  - shaderSampledImageArrayDynamicIndexing, required: the bindless table is indexed by push constants.
+ *  - samplerAnisotropy, where there is one: SamplerDesc::maxAnisotropy.
+ *  - drawIndirectFirstInstance, where there is one: DrawIndexedIndirect::firstInstance other than 0 is undefined
+ *    without it. https://docs.vulkan.org/spec/latest/chapters/features.html#features-drawIndirectFirstInstance
+ *
+ * Only what is supported is asked for: a driver may accept the request and leave the feature off.
+ */
+[[nodiscard]] VkPhysicalDeviceFeatures chosenFeatures(const VkPhysicalDeviceFeatures &supported) noexcept;
+
+/**
  * @class VkDeviceManager
  *
  * @brief Manages Vulkan physical and logical devices.
@@ -66,14 +78,6 @@ class VkDeviceManager
 
     VkDeviceData *getDeviceCreationData();
 
-    /**
-     * @brief See if physical device supports Vulkan surface operations
-     * @param vkSurfaceManager The VkSurfaceManager
-     * @param flags The VkQueueFlags
-     * @return VkBool32 true if physical device supports Vulkan surface operations
-     */
-    VkBool32 physicalDeviceHasQueueSurfaceSupport(VkSurfaceManager vkSurfaceManager, const VkQueueFlags flags);
-
     VkQueueManager *getQueueManager();
 
     /**
@@ -109,6 +113,13 @@ class VkDeviceManager
     //! The anisotropy a sampler may ask for: the device limit, or 1 when samplerAnisotropy is unsupported.
     [[nodiscard]] f32 maxSamplerAnisotropy() const noexcept;
 
+    //! VK_KHR_maintenance7 is on: a pass may mix inline commands and secondary buffers
+    //! (VK_RENDERING_CONTENTS_INLINE_BIT_KHR).
+    [[nodiscard]] bool mixedPassContents() const noexcept
+    {
+        return _mixedPassContents;
+    }
+
   private:
     VkInstance *_vkInstance; ///< Vulkan instance pointer used bind the best device
 
@@ -121,6 +132,7 @@ class VkDeviceManager
     VkPhysicalDeviceFeatures _deviceFeatures;     ///< Store best physical device features
     bool _bufferDeviceAddressSupported = false;   ///< See supportsBufferDeviceAddress()
     f32 _maxSamplerAnisotropy = 1.0f;             ///< See maxSamplerAnisotropy()
+    bool _mixedPassContents = false;              ///< See mixedPassContents()
     u32 _physicaldeviceCount;                     ///< Number of available physical devices
 
     VkQueueManager _vkQueueManager; ///< Queue manager to create queues in a organized way.
@@ -137,14 +149,6 @@ class VkDeviceManager
      * Throws a `AuraException` if any Vulkan operation fails during device selection or creation.
      */
     void _setBestDevice(VkInstance vkInstance);
-
-    /**
-     * @brief Check extension support for the the physical device.
-     *
-     * @param exts Extensions supposed to be used for the final logic device.
-     * @return VkResult Result format for vulkan error code.
-     */
-    VkResult _checkDeviceExtensionSupport(std::vector<const char *> exts) const;
 };
 
 } // namespace vk

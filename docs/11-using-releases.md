@@ -90,8 +90,10 @@ add_library(mygame SHARED main.cpp)
 target_link_libraries(mygame PRIVATE Aura3D::Aura3D)
 ```
 
-`Aura3D::Aura3D` pulls in `Vulkan::Vulkan` itself — Android's `libvulkan.so`
-ships with the OS on Vulkan-capable devices, so nothing needs bundling. glm
+`Aura3D::Aura3D` pulls in the Vulkan headers itself and opens Android's
+`libvulkan.so` at run time, as on Linux: the NDK's stub exports no Vulkan 1.3
+entry points at the API levels supported. The library ships with the OS on
+Vulkan-capable devices, so nothing needs bundling. glm
 does have to be reachable: it is header-only and appears in Aura3D's public
 headers, so the config looks for `glm/glm.hpp` outside the NDK sysroot and any
 host copy will do.

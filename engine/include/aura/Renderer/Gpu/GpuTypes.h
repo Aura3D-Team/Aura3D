@@ -118,6 +118,10 @@ struct GpuLimits
     u32 textures = ~0u;         //!< Textures, and
     u32 materials = ~0u;        //!< materials, the engine's own shaders can tell apart.
     bool coverage = false;      //!< Has TextureFormat::Coverage8; without, GpuRenderer expands it to RGBA8.
+    //! Bytes of the largest buffer, past which creating one is invalid usage rather than a failure the API reports:
+    //! https://docs.vulkan.org/spec/latest/chapters/limits.html#limits-maxBufferSize,
+    //! https://www.w3.org/TR/webgpu/#dom-supported-limits-maxbuffersize
+    u64 bufferSize = ~u64{0};
     PipelineLimits pipeline;
 };
 
@@ -179,6 +183,14 @@ struct KernelCall
     Slice constants; //!< kComputeConstantBytes.
     glm::uvec3 groups{0};
 };
+
+/// Errors the graphics API itself reported since the process started: Vulkan validation errors and WebGPU's uncaptured
+/// errors. A correct program leaves it at zero; tests and debug tools read it.
+///   - https://docs.vulkan.org/spec/latest/chapters/debugging.html#debugging-debug-messengers
+///   - https://www.w3.org/TR/webgpu/#eventdef-gpudevice-uncapturederror
+[[nodiscard]] u64 apiErrors() noexcept;
+/// Counts one. The APIs call back on any thread they like, so it is atomic.
+void countApiError() noexcept;
 
 /// Objects by handle. GpuRenderer issues handles in creation order, from 1, and the backend's tables follow the same
 /// count, so a handle means the same object on both sides and finding it is a bounds check and a load.
@@ -302,6 +314,58 @@ template <typename Formats, typename T> class PerPass
 
   private:
     std::deque<std::pair<Formats, T>> _entries;
+};
+
+/**
+ * @brief The engine's own pipelines, a Set for each kind of pass drawn so far, all built from one set of shader
+ * Modules.
+ *
+ * What both GPU backends share of them: a pass' set is built the first time it is asked for, so its first frame does
+ * not wait; a reload builds every set again before replacing any, so a shader that fails leaves the running ones.
+ * Modules and Set each have complete(), false when the API rejected one of their objects. A backend supplies how a Set
+ * is built:
+ *
+ * @code
+ * return _engine.find(formats, std::bind_front(&VkPipelines::_build, this));
+ * @endcode
+ */
+template <typename Formats, typename Modules, typename Set> class EnginePipelines
+{
+  public:
+    /// Takes @p modules as the ones every set is built from; false when they are incomplete.
+    [[nodiscard]] bool load(Modules modules)
+    {
+        _modules = std::move(modules);
+        _sets.clear();
+        return _modules.complete();
+    }
+
+    /// The set for passes of @p formats, from @p build(modules, formats) the first time; null when it is incomplete.
+    template <typename Build> [[nodiscard]] const Set *find(const Formats &formats, Build &&build)
+    {
+        const Set *made = _sets.find(formats);
+        if (!made)
+            made = &_sets.add(formats, std::forward<Build>(build)(_modules, formats));
+        return made->complete() ? made : nullptr;
+    }
+
+    /// Every set again from @p modules; on any failure the running ones stay. The GPU must be done with those.
+    template <typename Build> [[nodiscard]] bool reload(Modules modules, Build &&build)
+    {
+        if (!modules.complete())
+            return false;
+        PerPass<Formats, Set> sets;
+        for (const auto &[formats, running] : _sets.entries())
+            if (!sets.add(formats, build(modules, formats)).complete())
+                return false;
+        _modules = std::move(modules);
+        _sets = std::move(sets);
+        return true;
+    }
+
+  private:
+    Modules _modules;
+    PerPass<Formats, Set> _sets;
 };
 
 } // namespace gpu

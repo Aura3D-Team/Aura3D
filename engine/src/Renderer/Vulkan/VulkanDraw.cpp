@@ -173,6 +173,12 @@ void VulkanBackend::_recordSceneThreaded(const SceneSets &sets, std::span<const 
         _openSecondary();
         throw;
     }
+    //! Mixed: executed here, between the inline commands before and after them, which keeps drawing order.
+    if (_contents == PassContents::Mixed)
+    {
+        vkCmdExecuteCommands(_frames[_slot].commands, static_cast<u32>(chunks), _secondaries.data() + first);
+        _secondaries.resize(first);
+    }
     _openSecondary();
 }
 
@@ -186,7 +192,7 @@ void VulkanBackend::drawScene(const gpu::FrameUniforms &frame, gpu::ArenaBlock &
                          .lighting = frame.lighting,
                          .instances = _blockSet(instances, BlockUse::Instances)};
     //! Waking the workers and a buffer each costs more than it saves on a short list.
-    const usize chunks = _jobs && draws.size() >= _minDrawsToThread
+    const usize chunks = _contents != PassContents::Inline && draws.size() >= _minDrawsToThread
                              ? std::min(static_cast<usize>(_jobs->workerCount()), draws.size() / _minDrawsPerChunk)
                              : 1;
     if (chunks > 1)

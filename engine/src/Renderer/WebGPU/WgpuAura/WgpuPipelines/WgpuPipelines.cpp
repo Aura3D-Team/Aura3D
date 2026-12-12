@@ -1,6 +1,7 @@
 #include "aura/Renderer/WebGPU/WgpuAura/WgpuPipelines/WgpuPipelines.h"
 
 #include <array>
+#include <functional>
 
 #include "aura/Core/AuraException/AuraException.h"
 #include "aura/Renderer/WebGPU/WgpuAura/WebGpuShaders.h"
@@ -125,8 +126,7 @@ WgpuPipelines::WgpuPipelines(WgpuDevice &device) : _device(device)
         device, std::array{_layouts.frame.get(), _layouts.material.get(), _layouts.instances.get()});
     _batchLayout = createPipelineLayout(device, std::array{_layouts.batch.get(), _layouts.texture.get()});
 
-    _shaders = _compile({scene_webgpu, batch_webgpu});
-    if (!_shaders.scene || !_shaders.batch)
+    if (!_engine.load(_compile({scene_webgpu, batch_webgpu})))
         throw AuraException("WebGPU: the built-in shaders do not compile on this device");
 }
 
@@ -159,25 +159,13 @@ WgpuPipelines::Set WgpuPipelines::_build(const Modules &modules, const PassForma
 
 const WgpuPipelines::Set *WgpuPipelines::find(const PassFormats &formats)
 {
-    const Set *made = _sets.find(formats);
-    if (!made)
-        made = &_sets.add(formats, _build(_shaders, formats));
-    return made->complete() ? made : nullptr;
+    return _engine.find(formats, std::bind_front(&WgpuPipelines::_build, this));
 }
 
 bool WgpuPipelines::reload(const gpu::EngineShaders &shaders)
 {
     //! Everything is built before anything running is replaced.
-    Modules modules = _compile(shaders);
-    if (!modules.scene || !modules.batch)
-        return false;
-    gpu::PerPass<PassFormats, Set> sets;
-    for (const auto &[formats, running] : _sets.entries())
-        if (const Set &built = sets.add(formats, _build(modules, formats)); !built.complete())
-            return false;
-    _shaders = std::move(modules);
-    _sets = std::move(sets);
-    return true;
+    return _engine.reload(_compile(shaders), std::bind_front(&WgpuPipelines::_build, this));
 }
 
 } // namespace webgpu

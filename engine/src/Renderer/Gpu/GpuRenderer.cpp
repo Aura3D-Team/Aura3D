@@ -82,8 +82,23 @@ void GpuRenderer::cleanup()
 
 void GpuRenderer::handleWindowChanges()
 {
-    if (_state != State::Closed)
+    //! Between frames only: a frame being recorded already uses the window's images, which a rebuild replaces. Nor for
+    //! a window that cannot show a frame: a minimized one has no size, and zero is not a valid one.
+    //! https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html#VUID-VkSwapchainCreateInfoKHR-imageExtent-01689
+    if (_state != State::Idle || !windowShowable())
+        return;
+    try
+    {
         _backend->refreshWindow(true);
+    }
+    catch (const AuraException &error)
+    {
+        //! As in _readyWindow(): a surface the platform took away (VK_ERROR_SURFACE_LOST_KHR) is recovered only by
+        //! making a new one. https://docs.vulkan.org/spec/latest/chapters/fundamentals.html#fundamentals-errorcodes
+        INK_ERROR << "GpuRenderer: the window's images could not be rebuilt, starting from its surface: "
+                  << error.what();
+        _windowManagerApi->getWindowFlags()->surfaceLost = true;
+    }
 }
 
 RendererChoice GpuRenderer::getBackendType() const

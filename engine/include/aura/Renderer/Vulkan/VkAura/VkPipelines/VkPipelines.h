@@ -94,7 +94,12 @@ class VkPipelines
     struct Modules
     {
         ShaderModuleObject scene;
-        ShaderModuleObject batch;
+        ShaderModuleObject batch; //!< Also holds vs_quad.
+
+        [[nodiscard]] bool complete() const noexcept
+        {
+            return scene && batch;
+        }
     };
 
     [[nodiscard]] Modules _compile(const gpu::EngineShaders &shaders) const;
@@ -105,8 +110,7 @@ class VkPipelines
     SetLayoutObject _frameLayout;
     SetLayoutObject _instanceLayout;
     PipelineLayoutObject _layout;
-    Modules _shaders;
-    gpu::PerPass<PassFormats, Set> _sets;
+    gpu::EnginePipelines<PassFormats, Modules, Set> _engine;
 };
 
 } // namespace vk

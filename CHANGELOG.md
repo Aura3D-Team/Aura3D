@@ -2,7 +2,7 @@
 
 All notable changes to Aura3D are documented in this file.
 
-## [Unreleased]
+## [0.13.0]
 
 WebGPU replaces the OpenGL and Metal backends, and the Vulkan backend moves to Vulkan 1.3.
 
@@ -28,6 +28,12 @@ WebGPU replaces the OpenGL and Metal backends, and the Vulkan backend moves to V
 - `apps/Bench` writes its quads with `allocateQuads()`; `AURA_BENCH_API=webgpu|software` picks the backend. Sandbox's sprite and OrgLogo's orb are `drawQuads()` quads.
 - WebGPU: consecutive batches with the same transform share one uniform and keep their bind group set.
 - `tests/benchmark_runtime <api> ...` fails (exit 8) when the engine fell back to another backend, instead of passing on it. `benchmark_runtime <api> quads` checks the instanced path against the expansion.
+- Vulkan: `createBuffer()` buffers are device-local; `updateBuffer()` between frames goes through the upload batch instead of waiting for the GPU, and `readBuffer()` copies out.
+- Vulkan: a pass records inline. With workers it executes their secondary buffers where they were recorded (`VK_KHR_maintenance7`), or records into secondary buffers throughout on a device without it.
+- Vulkan: the GPU is chosen among those that can present to the window, so a laptop's other GPU is taken instead of the backend failing.
+- Vulkan opens `libvulkan.so` at run time on Android too.
+- **Breaking:** `createMaterial()` before `initialize()` returns an invalid handle on the GPU backends, as the other create calls do.
+- `gpu::apiErrors()`: the errors Vulkan's validation and WebGPU have reported. `benchmark_runtime <api> arena` times the frame arena.
 
 ### Removed
 
@@ -38,6 +44,18 @@ WebGPU replaces the OpenGL and Metal backends, and the Vulkan backend moves to V
 ### Fixed
 
 - `benchmark_runtime`'s checks wait for a window that is not ready for a frame, instead of skipping it.
+- `resizeRenderTarget()` inside a frame destroyed images the frame had recorded; it now returns false there.
+- `handleWindowChanges()` threw when the swapchain could not be rebuilt, rebuilt it under a frame being recorded, and built a zero-sized one for a minimized window. It now marks the surface lost, and waits for a frame between frames.
+- A material made before `initialize()` shifted every later material by one, past the end of the backend's on WebGPU.
+- A normal, metallic-roughness or emissive map that is drawn as white (a depth map, or a texture past what the shaders tell apart) no longer keeps its flag, which bent the normals.
+- Vulkan: running out of memory for a buffer threw instead of returning an invalid handle. WebGPU took the error object it then gets for a buffer or a texture as a success.
+- Vulkan: `drawIndirectFirstInstance` is turned on, so a `DrawIndexedIndirect::firstInstance` other than 0 is defined.
+- Vulkan: the queue was made from a family chosen without the window's surface, which could differ from the one its command pools were made for.
+- WebGPU: the device-lost flag was written from the callback's thread without synchronization.
+- WebGPU: a surface with no area (minimized) is no longer configured at zero size.
+- The Android build linked Vulkan 1.3 entry points the NDK does not export.
+- `AuraUIDemo --smoke-test` looked for a four-entry backend dropdown, which has had three since OpenGL and Metal went.
+- Tests: `test_gpu_renderer` (headless, a scripted backend) and `test_gpu_backends` (Vulkan under validation and WebGPU, against `AURA_TEST_DISPLAY`) guard the above.
 - The tests link with `AURA_ENABLE_CPU=OFF`.
 
 ## [0.12.0]

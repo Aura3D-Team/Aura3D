@@ -24,6 +24,7 @@ set(AURA_TEST_SUITES
     test_font_atlas
     test_frame_contract
     test_golden
+    test_gpu_renderer
     test_gltf
     test_image_loader
     test_mesh_loader
@@ -76,6 +77,15 @@ if(AURA_ENABLE_UI AND X11_FOUND AND NOT CMAKE_CROSSCOMPILING AND NOT APPLE)
     target_link_libraries(test_frame_conformance PRIVATE Aura3D::Aura3D X11::X11)
     add_test(NAME test_frame_conformance COMMAND test_frame_conformance)
     set_tests_properties(test_frame_conformance PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+endif()
+
+# The GPU backends on a real device, under the API's own validation. Like test_frame_conformance it opens windows, so it
+# runs only against AURA_TEST_DISPLAY (Xvfb) and reports skipped without one.
+if(NOT CMAKE_CROSSCOMPILING AND (AURA_ENABLE_VULKAN OR AURA_ENABLE_WEBGPU))
+    add_executable(test_gpu_backends test_gpu_backends.cpp)
+    target_link_libraries(test_gpu_backends PRIVATE Aura3D::Aura3D)
+    add_test(NAME test_gpu_backends COMMAND test_gpu_backends)
+    set_tests_properties(test_gpu_backends PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
 endif()
 
 # test_settings compares the committed schema and reference with what the engine generates.

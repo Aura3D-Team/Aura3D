@@ -31,6 +31,7 @@
 #include "aura/Renderer/IRenderer.h"
 #include "aura/UI/UI.hpp"
 
+#include "StubRenderer.h"
 #include "TestUtils.h"
 #include "WindowTestUtils.h"
 
@@ -40,10 +41,8 @@ using namespace aura3d::ui;
 namespace
 {
 
-/// An IRenderer that records batches and does nothing else. Texture handles
-/// are handed out 1-based, matching the real backends, so isValidHandle()
-/// accepts them and the UI considers itself usable.
-class RecordingRenderer final : public IRenderer
+/// Records what the UI draws, through StubRenderer's inert backend.
+class RecordingRenderer final : public test::StubRenderer
 {
   public:
     struct Batch
@@ -54,7 +53,7 @@ class RecordingRenderer final : public IRenderer
     };
 
     //! The renderer's own window, for the frame path only: getWindowManager() stays null unless a test sets `window`.
-    RecordingRenderer() : IRenderer(wma::WindowDetails{})
+    RecordingRenderer()
     {
         _windowManagerApi = std::make_unique<test::FakeWindow>();
     }
@@ -93,37 +92,6 @@ class RecordingRenderer final : public IRenderer
     }
 
     using IRenderer::batchTransform;
-
-    struct Texture
-    {
-        u32 width, height;
-        u32 texelBytes; //!< 1 for coverage, else 4; alpha, or the coverage, is the last.
-        std::vector<u8> texels;
-    };
-    std::unordered_map<TextureHandle, Texture> textures;
-    TextureHandle createTexture(const TextureDesc &desc, std::span<const std::byte> pixels) override
-    {
-        if (failTextures)
-            return {};
-        const auto handle = ++_next;
-        Texture &texture = textures[handle];
-        texture = {desc.width, desc.height, bytesPerTexel(desc.format), {}};
-        texture.texels.resize(usize(desc.width) * desc.height * texture.texelBytes);
-        if (!pixels.empty())
-            texture.texels.assign(reinterpret_cast<const u8 *>(pixels.data()),
-                                  reinterpret_cast<const u8 *>(pixels.data()) + pixels.size());
-        return handle;
-    }
-
-    void updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *pixels) override
-    {
-        ++uploads;
-        auto &texture = textures.at(handle);
-        const usize texel = texture.texelBytes;
-        for (u32 row = 0; row < height; ++row)
-            std::copy_n(pixels + usize(row) * width * texel, width * texel,
-                        texture.texels.data() + (usize(y + row) * texture.width + x) * texel);
-    }
 
     // Sample submitted geometry AND the uploaded coverage texture. Geometry
     // alone cannot distinguish a rounded ring from its rectangular mask quad.
@@ -190,9 +158,7 @@ class RecordingRenderer final : public IRenderer
     std::vector<gfx::BatchVertex> scene;
     glm::uvec2 target{200, 100};
     usize vertexTotal = 0;
-    usize uploads = 0;
     bool indicesInRange = true;
-    bool failTextures = false;
 
     /// A frame that began but did not reach the screen: a backend whose present failed or whose swapchain was rebuilt.
     void loseFrame()
@@ -207,59 +173,6 @@ class RecordingRenderer final : public IRenderer
         runFrame();
     }
 
-    // Everything below is inert: the UI never calls it.
-    void endRenderPass() override
-    {
-    }
-    void setTransform(const gfx::TransformUBO &ubo) override
-    {
-        _currentTransform = ubo;
-    }
-    void drawIndexed(u32, u32) override
-    {
-    }
-    void draw(u32, u32) override
-    {
-    }
-    void setClearColor(f32, f32, f32, f32) override
-    {
-    }
-    //! Null unless a test wants a UIView to see a window.
-    wma::IWindowManager *window = nullptr;
-
-    wma::IWindowManager *getWindowManager() override
-    {
-        return window;
-    }
-
-    void initialize(AuraSettings *, const JobSystem *) override
-    {
-    }
-    void handleWindowChanges() override
-    {
-    }
-    void cleanup() override
-    {
-    }
-    VertexBufferHandle createVertexBuffer(std::vector<gfx::Vertex3D> &&) override
-    {
-        return {};
-    }
-    IndexBufferHandle createIndexBuffer(std::vector<u16> &&) override
-    {
-        return {};
-    }
-    IndexBufferHandle createIndexBuffer(std::vector<u32> &&) override
-    {
-        return {};
-    }
-    RendererChoice getBackendType() const override
-    {
-        return backend;
-    }
-
-    RendererChoice backend = RendererChoice::SOFTWARE;
-
   private:
     void runFrame()
     {
@@ -267,20 +180,12 @@ class RecordingRenderer final : public IRenderer
         endFrame();
     }
 
-    FrameReach _acquireFrame() override
-    {
-        return FrameReach::WindowReady;
-    }
     bool _presentFrame() override
     {
         return _presents;
     }
-    void _openRenderPass() override
-    {
-    }
 
     bool _presents = true;
-    TextureHandle _next{0};
 };
 
 struct Harness

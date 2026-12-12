@@ -168,12 +168,16 @@ void WgpuSurface::configure(WgpuDevice &device, VSyncMode mode, bool transparent
 
 void WgpuSurface::_apply()
 {
-    const wma::FramebufferSize pixels = _window.getFramebufferSize();
-    _config.width = static_cast<u32>(pixels.width);
-    _config.height = static_cast<u32>(pixels.height);
-    _stale = false;
     //! Configuring while a texture of the old configuration is held is an error.
     discard();
+    const wma::FramebufferSize pixels = _window.getFramebufferSize();
+    //! A window with no area yet (minimized, or a Wayland surface before its first configure) cannot be configured
+    //! for; it stays stale until it has one. https://webgpu-native.github.io/webgpu-headers/Surfaces.html
+    _stale = pixels.width <= 0 || pixels.height <= 0;
+    if (_stale)
+        return;
+    _config.width = static_cast<u32>(pixels.width);
+    _config.height = static_cast<u32>(pixels.height);
     wgpuSurfaceConfigure(_surface.get(), &_config);
 }
 
@@ -188,6 +192,8 @@ bool WgpuSurface::acquire()
 {
     if (_stale)
         _apply();
+    if (_stale)
+        return false;
     //! Twice: an outdated surface works again once configured, and the frame need not be lost to it.
     for (int attempt = 0; attempt < 2; ++attempt)
     {
@@ -212,6 +218,8 @@ bool WgpuSurface::acquire()
         case WGPUSurfaceGetCurrentTextureStatus_Outdated:
         case WGPUSurfaceGetCurrentTextureStatus_Lost:
             _apply();
+            if (_stale)
+                return false;
             break;
         default:
             //! Timeout, an occluded window, an error already logged: no texture this frame, and nothing to repair.

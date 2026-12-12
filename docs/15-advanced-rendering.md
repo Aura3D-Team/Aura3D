@@ -32,7 +32,8 @@ r.drawMesh(mirrorQuad, r.renderTargetTexture(mirror));
 ```
 
 `resizeRenderTarget(target, w, h)` gives it new storage with the same handles,
-so a window-sized target follows the window. `readPixels()` copies one back
+so a window-sized target follows the window. Call it between frames: inside one
+it returns false, as the frame may already use the old images. `readPixels()` copies one back
 (top row first) for tests and captures. On Vulkan, `renderer.vulkan.pipeline_cache`
 keeps compiled pipelines on disk between runs.
 
@@ -102,7 +103,13 @@ Kernels see their buffers at bindings 0.., and up to 128 bytes of constants
 a uniform at `@group(1) @binding(0)`). `tests/shaders/grid.comp` and
 `grid.comp.wgsl` are a complete example: the kernel
 appends instances and counts them with an atomic, so the GPU decides how many
-are drawn. `readBuffer()` waits for the GPU and is for tests and tools.
+are drawn. `readBuffer()` waits for the GPU and is for tests and tools;
+`updateBuffer()` between frames does not.
+
+- A `firstInstance` other than 0 needs `drawIndirectFirstInstance` on Vulkan.
+  Aura3D turns it on where the GPU has it and logs a warning where it does not.
+- `createBuffer()` past the device's largest buffer returns an invalid handle,
+  as does one there is no memory for.
 
 ## Loading in the background
 
