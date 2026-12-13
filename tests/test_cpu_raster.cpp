@@ -438,6 +438,37 @@ void checkSingularLighting()
                        "indexed and direct draws keep finite lighting under nonuniform and zero scale");
         }
 }
+
+void checkDestroyedResourcesGoStale()
+{
+    //! As on the GPU backends: a destroyed handle names nothing, even once its slot holds something new.
+    JobSystem jobs{1};
+    cpu::CPURenderer renderer(wma::WindowDetails{.width = 16, .height = 16});
+    renderer.setWindowFactory(
+        [](auto, const auto &, auto)
+        {
+            return std::make_unique<test::FakeWindow>();
+        });
+    renderer.initialize(AuraSettings::get(), &jobs);
+    const TextureHandle texture = renderer.createSolidColorTexture(255, 0, 0, 255);
+    AURA_CHECK(renderer.destroyTexture(texture) && !renderer.destroyTexture(texture),
+               "CPU: a texture is destroyed once");
+    const TextureHandle next = renderer.createSolidColorTexture(0, 255, 0, 255);
+    AURA_CHECK(next.slot() == texture.slot() && next != texture, "CPU: its slot is reused at once, under a new handle");
+
+    const RenderTargetHandle target = renderer.createRenderTarget({.width = 8, .height = 8});
+    AURA_CHECK(!renderer.destroyTexture(renderer.renderTargetTexture(target)),
+               "CPU: a target's texture goes only with the target");
+    AURA_CHECK(renderer.destroyRenderTarget(target) && !isValidHandle(renderer.renderTargetTexture(target)),
+               "CPU: the target goes, with its texture");
+
+    const MeshHandle mesh = renderer.createMesh(gfx::Mesh3D{{{}, {}, {}}, {0, 1, 2}});
+    AURA_CHECK(renderer.destroyMesh(mesh) && renderer.meshIndexCount(mesh) == 0, "CPU: a mesh goes with its buffers");
+    const BufferHandle buffer = renderer.createBuffer(16);
+    std::array<std::byte, 4> out{};
+    AURA_CHECK(renderer.destroyBuffer(buffer) && !renderer.readBuffer(buffer, 0, out),
+               "CPU: a destroyed buffer cannot be read");
+}
 #endif
 
 } // namespace
@@ -468,6 +499,7 @@ int main()
     checkBandBoundaries();
 #ifdef AURA_HAS_CPU
     checkSingularLighting();
+    checkDestroyedResourcesGoStale();
 #endif
 
     AURA_TEST_MAIN_RETURN();

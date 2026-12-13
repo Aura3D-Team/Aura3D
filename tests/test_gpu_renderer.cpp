@@ -33,7 +33,11 @@ class ScriptedBackend final : public gpu::IGpuBackend
     usize buildTargets = 0;
     usize refreshes = 0;
     bool refreshThrows = false;
-    std::vector<gfx::MaterialUniforms> materials;
+    std::vector<gfx::MaterialUniforms> materials; //!< By slot, as the shaders index them.
+    gfx::MaterialUniforms lastMaterial;           //!< The one written last.
+    std::vector<TextureHandle> textures;          //!< Where createTexture() was asked to make each.
+    usize destroyed = 0;                          //!< destroy() calls, of any kind.
+    bool submitThrows = false;                    //!< submit() fails as a lost Vulkan device does.
     gpu::GpuLimits limitsGiven{.uniformAlignment = 256, .textureSize = 4096};
 
     [[nodiscard]] RendererChoice choice() const noexcept override
@@ -85,6 +89,8 @@ class ScriptedBackend final : public gpu::IGpuBackend
     void submit(bool) override
     {
         _arena.reset();
+        if (submitThrows)
+            throw AuraException("scripted: the device was lost");
     }
     Presented present() override
     {
@@ -94,16 +100,17 @@ class ScriptedBackend final : public gpu::IGpuBackend
     {
         return _arena;
     }
-    [[nodiscard]] bool createVertexBuffer(std::span<const gfx::Vertex3D>) override
+    [[nodiscard]] bool createVertexBuffer(VertexBufferHandle, std::span<const gfx::Vertex3D>) override
     {
         return true;
     }
-    [[nodiscard]] bool createIndexBuffer(std::span<const std::byte>, u32) override
+    [[nodiscard]] bool createIndexBuffer(IndexBufferHandle, std::span<const std::byte>, u32) override
     {
         return true;
     }
-    [[nodiscard]] bool createTexture(const TextureDesc &, std::span<const std::byte>) override
+    [[nodiscard]] bool createTexture(TextureHandle at, const TextureDesc &, std::span<const std::byte>) override
     {
+        textures.push_back(at);
         return true;
     }
     void writeTexture(TextureHandle, glm::uvec2, glm::uvec2, std::span<const std::byte>) override
@@ -118,11 +125,16 @@ class ScriptedBackend final : public gpu::IGpuBackend
         ++buildTargets;
         return true;
     }
-    void createMaterial(const gfx::MaterialUniforms &uniforms, const std::array<TextureHandle, 3> &) override
+    void createMaterial(MaterialHandle at, const gfx::MaterialUniforms &uniforms,
+                        const std::array<TextureHandle, 3> &) override
     {
-        materials.push_back(uniforms);
+        const usize slot = at.isValid() ? at.slot() : 0;
+        if (slot >= materials.size())
+            materials.resize(slot + 1);
+        materials[slot] = uniforms;
+        lastMaterial = uniforms;
     }
-    [[nodiscard]] bool createBuffer(usize, std::span<const std::byte>) override
+    [[nodiscard]] bool createBuffer(BufferHandle, usize, std::span<const std::byte>) override
     {
         return true;
     }
@@ -139,13 +151,45 @@ class ScriptedBackend final : public gpu::IGpuBackend
     void copyToVertices(const gpu::Slice &, VertexBufferHandle) override
     {
     }
-    [[nodiscard]] bool createPipeline(const PipelineDesc &) override
+    [[nodiscard]] bool createPipeline(PipelineHandle, const PipelineDesc &) override
     {
         return true;
     }
-    [[nodiscard]] bool createKernel(const ComputeDesc &) override
+    [[nodiscard]] bool createKernel(ComputeHandle, const ComputeDesc &) override
     {
         return true;
+    }
+    void destroy(VertexBufferHandle) override
+    {
+        ++destroyed;
+    }
+    void destroy(IndexBufferHandle) override
+    {
+        ++destroyed;
+    }
+    void destroy(TextureHandle) override
+    {
+        ++destroyed;
+    }
+    void destroy(RenderTargetHandle) override
+    {
+        ++destroyed;
+    }
+    void destroy(MaterialHandle) override
+    {
+        ++destroyed;
+    }
+    void destroy(BufferHandle) override
+    {
+        ++destroyed;
+    }
+    void destroy(PipelineHandle) override
+    {
+        ++destroyed;
+    }
+    void destroy(ComputeHandle) override
+    {
+        ++destroyed;
     }
     [[nodiscard]] bool reload(const gpu::EngineShaders &) override
     {
@@ -272,10 +316,10 @@ void materialsLineUpWithTheBackend()
 
     renderer.initialize(AuraSettings::get(), &rig.jobs);
     const MaterialHandle first = renderer.createMaterial(Material{.tint = {1, 0, 0, 1}});
-    AURA_CHECK(isValidHandle(first) && first.value() < rig.backend->materials.size(), "the backend holds it");
-    AURA_CHECK(first.value() < rig.backend->materials.size() &&
-                   rig.backend->materials[first.value()].tint == glm::vec4(1, 0, 0, 1),
-               "at the index its handle names");
+    AURA_CHECK(isValidHandle(first) && first.slot() < rig.backend->materials.size(), "the backend holds it");
+    AURA_CHECK(first.slot() < rig.backend->materials.size() &&
+                   rig.backend->materials[first.slot()].tint == glm::vec4(1, 0, 0, 1),
+               "at the slot its handle names");
 }
 
 void substitutedMapsAreNotFlagged()
@@ -289,14 +333,100 @@ void substitutedMapsAreNotFlagged()
     const TextureHandle colour = renderer.createSolidColorTexture(128, 128, 255, 255);
 
     renderer.createMaterial(Material{.normalMap = depthMap, .emissiveMap = colour});
-    const gfx::MaterialUniforms &made = rig.backend->materials.back();
+    const gfx::MaterialUniforms made = rig.backend->lastMaterial;
     AURA_CHECK((made.maps & gfx::MaterialUniforms::kNormalMap) == 0, "a depth map given as normal map is not flagged");
     AURA_CHECK((made.maps & gfx::MaterialUniforms::kEmissiveMap) != 0, "a colour texture still is");
 
-    rig.backend->limitsGiven.textures = colour.value() - 1;
+    rig.backend->limitsGiven.textures = colour.slot() - 1;
     renderer.createMaterial(Material{.emissiveMap = colour});
-    AURA_CHECK((rig.backend->materials.back().maps & gfx::MaterialUniforms::kEmissiveMap) == 0,
+    AURA_CHECK((rig.backend->lastMaterial.maps & gfx::MaterialUniforms::kEmissiveMap) == 0,
                "nor is a texture past the ones the shaders can tell apart");
+}
+
+void destroyedTexturesGoStale()
+{
+    //! A handle kept after destroy() must not name whatever takes its slot next:
+    //! https://floooh.github.io/2018/06/17/handles-vs-pointers.html
+    Rig rig;
+    IRenderer &renderer = *rig.renderer;
+    const TextureHandle texture = renderer.createSolidColorTexture(255, 0, 0, 255);
+    const MaterialHandle material = renderer.createMaterial(Material{.normalMap = texture});
+    AURA_CHECK((rig.backend->lastMaterial.maps & gfx::MaterialUniforms::kNormalMap) != 0, "a material uses the map");
+
+    const usize destroyed = rig.backend->destroyed;
+    AURA_CHECK(renderer.destroyTexture(texture), "a texture is destroyed");
+    AURA_CHECK(rig.backend->destroyed == destroyed + 1, "the backend is told");
+    AURA_CHECK(!renderer.destroyTexture(texture), "only once: the handle is stale");
+    AURA_CHECK(rig.backend->materials[material.slot()].maps == 0,
+               "a material that used it is written again without the map, as its slot may go to another texture");
+
+    //! The bindless slot may still be read by the frames in flight: it is not given out again until they are done.
+    const TextureHandle soon = renderer.createSolidColorTexture(0, 255, 0, 255);
+    AURA_CHECK(soon.slot() != texture.slot(), "a texture made at once gets another slot");
+    for (u32 frame = 0; frame <= rig.backend->limitsGiven.framesInFlight; ++frame)
+    {
+        AURA_CHECK(renderer.beginFrame(), "frames go by");
+        renderer.endFrame();
+    }
+    const TextureHandle later = renderer.createSolidColorTexture(0, 0, 255, 255);
+    AURA_CHECK(later.slot() == texture.slot() && later != texture, "after them the slot is reused, under a new handle");
+    AURA_CHECK(rig.backend->textures.back() == later, "and the backend is asked to make it at that handle");
+    AURA_CHECK(!renderer.destroyTexture(texture) && renderer.destroyTexture(later),
+               "the old handle still names nothing, the new one its texture");
+}
+
+void destroyingFreesWhatEachResourceOwns()
+{
+    Rig rig;
+    IRenderer &renderer = *rig.renderer;
+    const MeshHandle mesh = renderer.createMesh(gfx::Mesh3D{{{}, {}, {}}, {0, 1, 2}});
+    AURA_CHECK(isValidHandle(mesh) && renderer.meshIndexCount(mesh) == 3, "a mesh is made");
+    usize destroyed = rig.backend->destroyed;
+    AURA_CHECK(renderer.destroyMesh(mesh), "and destroyed");
+    AURA_CHECK(rig.backend->destroyed == destroyed + 2, "with its vertex and index buffers");
+    AURA_CHECK(renderer.meshIndexCount(mesh) == 0 && !renderer.destroyMesh(mesh), "its handle names nothing after");
+
+    const RenderTargetHandle target = renderer.createRenderTarget({.width = 8, .height = 8});
+    const TextureHandle picture = renderer.renderTargetTexture(target);
+    AURA_CHECK(!renderer.destroyTexture(picture), "a target's texture is not destroyed on its own");
+    AURA_CHECK(renderer.beginFrame() && renderer.beginRenderPass(target), "a pass draws into the target");
+    AURA_CHECK(!renderer.destroyRenderTarget(target), "the target of the open pass is not destroyed");
+    renderer.endRenderPass();
+    renderer.endFrame();
+    destroyed = rig.backend->destroyed;
+    AURA_CHECK(renderer.destroyRenderTarget(target), "after it, it is");
+    AURA_CHECK(rig.backend->destroyed == destroyed + 2, "with its texture");
+    AURA_CHECK(!isValidHandle(renderer.renderTargetTexture(target)), "and both handles are stale");
+
+    const BufferHandle buffer = renderer.createBuffer(16);
+    const MaterialHandle material = renderer.createMaterial(Material{});
+    AURA_CHECK(renderer.destroyBuffer(buffer) && !renderer.destroyBuffer(buffer), "buffers are destroyed once");
+    AURA_CHECK(renderer.destroyMaterial(material) && !renderer.destroyMaterial(material), "materials too");
+    std::array<std::byte, 4> out{};
+    AURA_CHECK(!renderer.readBuffer(buffer, 0, out), "a destroyed buffer cannot be read");
+}
+
+void aLostDeviceStopsFramesWithoutThrowing()
+{
+    //! The frame loop never throws (IRenderer, "Errors"): a device lost while submitting ends the frames, as WebGPU's
+    //! lost() does. https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html#devsandqueues-lost-device
+    Rig rig;
+    IRenderer &renderer = *rig.renderer;
+    AURA_CHECK(!renderer.deviceLost(), "a working device is not lost");
+    rig.backend->submitThrows = true;
+    bool threw = false;
+    try
+    {
+        AURA_CHECK(renderer.beginFrame(), "a frame begins");
+        renderer.endFrame();
+    }
+    catch (...)
+    {
+        threw = true;
+    }
+    AURA_CHECK(!threw, "a submit that fails does not throw out of endFrame()");
+    AURA_CHECK(renderer.deviceLost(), "the renderer reports the device lost");
+    AURA_CHECK(!renderer.beginFrame(), "and begins no frame after it");
 }
 
 #ifdef AURA_HAS_VULKAN
@@ -329,6 +459,9 @@ int main()
     windowChangesNeverThrowOrInterruptAFrame();
     materialsLineUpWithTheBackend();
     substitutedMapsAreNotFlagged();
+    destroyedTexturesGoStale();
+    destroyingFreesWhatEachResourceOwns();
+    aLostDeviceStopsFramesWithoutThrowing();
 #ifdef AURA_HAS_VULKAN
     vulkanAsksForWhatIndirectDrawsNeed();
 #endif

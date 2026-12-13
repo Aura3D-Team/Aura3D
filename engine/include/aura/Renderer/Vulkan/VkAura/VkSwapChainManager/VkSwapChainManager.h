@@ -76,7 +76,7 @@ class VkSwapChainManager
      * @param layerCount Optional parameter specifying the number of image layers in the swap chain; defaults to 2.
      */
     void createSwapChain(wma::WindowDetails *windowDetails, VkSurfaceKHR surface, VkDeviceManager *vkDeviceManager,
-                         u32 layerCount = 2, bool transparent = false);
+                         VSyncMode presentMode, u32 layerCount = 2, bool transparent = false);
 
     /**
      * @brief Retrieves swap chain support details.

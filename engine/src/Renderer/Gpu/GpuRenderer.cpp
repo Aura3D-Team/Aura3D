@@ -31,6 +31,7 @@ void GpuRenderer::initialize(AuraSettings *settings, const JobSystem *jobs)
         return;
     if (!settings)
         throw AuraException("GpuRenderer: settings are null");
+    _settings = settings;
 
     const wma::WindowBackend window = settings->windowBackend();
     const wma::GraphicsAPI api = _backend->windowApi(window);
@@ -50,11 +51,15 @@ void GpuRenderer::initialize(AuraSettings *settings, const JobSystem *jobs)
 
     //! What stands in for a missing texture, depth map or material, each the first of its kind.
     _white = createSolidColorTexture(255, 255, 255, 255);
-    if (_backend->createTexture({.width = 1, .height = 1, .format = TextureFormat::Depth, .mipmaps = false}, {}))
-        _farDepth = _textures.add({.size = {1, 1}, .format = TextureFormat::Depth});
+    if (const TextureHandle at = _textures.next();
+        _backend->createTexture(at, {.width = 1, .height = 1, .format = TextureFormat::Depth, .mipmaps = false}, {}))
+    {
+        _textures.put(at, {.size = {1, 1}, .format = TextureFormat::Depth});
+        _farDepth = at;
+    }
     if (!isValidHandle(_white) || !isValidHandle(_farDepth))
         throw AuraException("GpuRenderer: the device has no memory for a texture");
-    _backend->createMaterial(materialUniforms(Material{}), {_white, _white, _white});
+    _backend->createMaterial({}, materialUniforms(Material{}), {_white, _white, _white});
 
     const glm::uvec2 size = _backend->windowSize();
     INK_INFO << RendererChoiceToString(_backend->choice()) << " renderer initialized (" << size.x << "x" << size.y
@@ -119,6 +124,30 @@ glm::uvec2 GpuRenderer::renderTargetSize() const noexcept
     return _state == State::InPass ? _passSize : _backend->windowSize();
 }
 
+bool GpuRenderer::deviceLost() const noexcept
+{
+    return _deviceLost || (_state != State::Closed && _backend->lost());
+}
+
+template <typename Call> bool GpuRenderer::_survived(const char *what, Call &&call)
+{
+    try
+    {
+        call();
+        return true;
+    }
+    catch (const AuraException &error)
+    {
+        //! Past open(), what a backend throws in a frame is the API failing for good: Vulkan's VK_ERROR_DEVICE_LOST and
+        //! the out-of-memory a submit can report. The frame is dropped, never submitted, and no frame follows.
+        //! https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html#devsandqueues-lost-device
+        INK_ERROR << "GpuRenderer: " << what << " failed, so the device is treated as lost: " << error.what();
+        _deviceLost = true;
+        _state = State::Idle;
+        return false;
+    }
+}
+
 GpuTimingStats GpuRenderer::gpuTiming() const noexcept
 {
     return _gpuTimingEnabled ? _backend->timing() : GpuTimingStats{};
@@ -170,14 +199,30 @@ bool GpuRenderer::_readyWindow()
 
 IRenderer::FrameReach GpuRenderer::_acquireFrame()
 {
-    if (_state == State::Closed || _backend->lost())
+    if (_state == State::Closed || deviceLost())
         return FrameReach::None;
     _state = State::Idle;
     //! Before anything is recorded, as it replaces what the window's pass would use. A window that cannot be readied
     //! only takes its own pass out of the frame; offscreen work still records.
     const bool window = windowShowable() && _readyWindow();
-    if (!_backend->beginFrame(_gpuTimingEnabled))
+    bool begun = false;
+    if (!_survived("beginFrame",
+                   [&]
+                   {
+                       begun = _backend->beginFrame(_gpuTimingEnabled);
+                   }) ||
+        !begun)
         return FrameReach::None;
+    //! The backend has waited for the frame framesInFlight ago, so the slots that waited on it are free.
+    ++_framesBegun;
+    _vertexCounts.reclaim(_framesBegun);
+    _indexCounts.reclaim(_framesBegun);
+    _textures.reclaim(_framesBegun);
+    _targets.reclaim(_framesBegun);
+    _buffers.reclaim(_framesBegun);
+    _kernels.reclaim(_framesBegun);
+    _pipelines.reclaim(_framesBegun);
+    _materials.reclaim(_framesBegun);
     _state = State::Recording;
     _windowDrawn = false;
     _frameUniforms = {};
@@ -187,7 +232,14 @@ IRenderer::FrameReach GpuRenderer::_acquireFrame()
 bool GpuRenderer::_acquireWindowTarget()
 {
     AURA_FRAME_SCOPE(FramePhase::Acquire);
-    return _state == State::Recording && _backend->acquireWindow();
+    bool acquired = false;
+    return _state == State::Recording &&
+           _survived("acquireWindow",
+                     [&]
+                     {
+                         acquired = _backend->acquireWindow();
+                     }) &&
+           acquired;
 }
 
 void GpuRenderer::_openRenderPass()
@@ -205,9 +257,17 @@ bool GpuRenderer::_beginPass(RenderTargetHandle target)
 {
     AURA_FRAME_SCOPE(FramePhase::BeginPass);
     //! cleanup() can run mid-frame, leaving nothing to record into.
-    if (_state != State::Recording || !_backend->beginPass(target, {_clearR, _clearG, _clearB, _clearA}))
+    bool opened = false;
+    if (_state != State::Recording ||
+        !_survived("beginPass",
+                   [&]
+                   {
+                       opened = _backend->beginPass(target, {_clearR, _clearG, _clearB, _clearA});
+                   }) ||
+        !opened)
         return false;
     _passSize = isValidHandle(target) ? targetSize(target) : _backend->windowSize();
+    _passTarget = target;
     _state = State::InPass;
     return true;
 }
@@ -237,7 +297,12 @@ bool GpuRenderer::_presentFrame()
     }
     {
         AURA_FRAME_SCOPE(FramePhase::Submit);
-        _backend->submit(window);
+        if (!_survived("submit",
+                       [&]
+                       {
+                           _backend->submit(window);
+                       }))
+            return false;
     }
     _state = State::Idle;
 
@@ -245,7 +310,12 @@ bool GpuRenderer::_presentFrame()
     if (window)
     {
         AURA_FRAME_SCOPE(FramePhase::Present);
-        presented = _backend->present();
+        if (!_survived("present",
+                       [&]
+                       {
+                           presented = _backend->present();
+                       }))
+            return false;
     }
     AURA_FRAME_END();
     //! A window that paces its frames is told one is on its way, and whether the display will pace them anyway.

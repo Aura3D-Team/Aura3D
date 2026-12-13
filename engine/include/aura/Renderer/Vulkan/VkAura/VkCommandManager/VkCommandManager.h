@@ -51,8 +51,9 @@ class VkCommandManager
      *
      * @param device Pointer to a Vulkan logical device.
      * @param queueFamilyIndex Queue family index used for creating command pools.
+     * @param framesInFlight Render pools each thread gets, one per frame slot.
      */
-    VkCommandManager(VkDevice *device, u32 queueFamilyIndex);
+    VkCommandManager(VkDevice *device, u32 queueFamilyIndex, u32 framesInFlight);
 
     /**
      * @brief Destroys the `VkCommandManager` and releases resources.
@@ -90,7 +91,7 @@ class VkCommandManager
      * the frame's buffers to the pool and rewinds the hand-out cursor, so a
      * steady-state frame stops allocating entirely after the first few.
      *
-     * @param frameIndex Frame in flight being recorded, < GetMaxFramesInFlight().
+     * @param frameIndex Frame in flight being recorded, < the framesInFlight given to the constructor.
      * @return A secondary command buffer in the initial state, ready to begin.
      */
     VkCommandBuffer acquireSecondaryCommandBuffer(u32 frameIndex);
@@ -161,7 +162,7 @@ class VkCommandManager
         //! acquireSecondaryCommandBuffer()) with no resize anywhere else, so
         //! a default-constructed (empty) vector would make the very first
         //! access on a freshly-created thread's pool set go out of bounds.
-        ThreadPools() : render(GetMaxFramesInFlight())
+        explicit ThreadPools(u32 framesInFlight) : render(framesInFlight)
         {
         }
 
@@ -185,6 +186,7 @@ class VkCommandManager
 
     VkDevice *_device;
     u32 _queueFamilyIndex; /**< The queue family index for command pool allocation. */
+    u32 _framesInFlight;
 
     /**
      * @brief Process-unique id for this manager, assigned at construction.

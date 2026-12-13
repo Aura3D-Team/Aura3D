@@ -4,7 +4,10 @@
 #pragma once
 
 #include <array>
+#include <deque>
+#include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "aura/Core/AuraSettings/AuraSettings.h"
@@ -102,22 +105,33 @@ class VulkanBackend final : public gpu::IGpuBackend
         return *_frames[_slot].arena;
     }
 
-    [[nodiscard]] bool createVertexBuffer(std::span<const gfx::Vertex3D> vertices) override;
-    [[nodiscard]] bool createIndexBuffer(std::span<const std::byte> indices, u32 indexBytes) override;
-    [[nodiscard]] bool createTexture(const TextureDesc &desc, std::span<const std::byte> pixels) override;
+    [[nodiscard]] bool createVertexBuffer(VertexBufferHandle at, std::span<const gfx::Vertex3D> vertices) override;
+    [[nodiscard]] bool createIndexBuffer(IndexBufferHandle at, std::span<const std::byte> indices,
+                                         u32 indexBytes) override;
+    [[nodiscard]] bool createTexture(TextureHandle at, const TextureDesc &desc,
+                                     std::span<const std::byte> pixels) override;
     void writeTexture(TextureHandle texture, glm::uvec2 at, glm::uvec2 size,
                       std::span<const std::byte> texels) override;
     [[nodiscard]] bool readTexture(TextureHandle texture, std::span<std::byte> texels) override;
     [[nodiscard]] bool buildTarget(RenderTargetHandle target, TextureHandle picture,
                                    const RenderTargetDesc &desc) override;
-    void createMaterial(const gfx::MaterialUniforms &uniforms, const std::array<TextureHandle, 3> &maps) override;
-    [[nodiscard]] bool createBuffer(usize bytes, std::span<const std::byte> initial) override;
+    void createMaterial(MaterialHandle at, const gfx::MaterialUniforms &uniforms,
+                        const std::array<TextureHandle, 3> &maps) override;
+    void destroy(VertexBufferHandle handle) override;
+    void destroy(IndexBufferHandle handle) override;
+    void destroy(TextureHandle handle) override;
+    void destroy(RenderTargetHandle handle) override;
+    void destroy(MaterialHandle handle) override;
+    void destroy(BufferHandle handle) override;
+    void destroy(PipelineHandle handle) override;
+    void destroy(ComputeHandle handle) override;
+    [[nodiscard]] bool createBuffer(BufferHandle at, usize bytes, std::span<const std::byte> initial) override;
     void writeBuffer(BufferHandle buffer, usize offset, std::span<const std::byte> bytes) override;
     [[nodiscard]] bool readBuffer(BufferHandle buffer, usize offset, std::span<std::byte> out) override;
     void copyToBuffer(const gpu::Slice &source, BufferHandle buffer, usize offset) override;
     void copyToVertices(const gpu::Slice &source, VertexBufferHandle vertices) override;
-    [[nodiscard]] bool createPipeline(const PipelineDesc &desc) override;
-    [[nodiscard]] bool createKernel(const ComputeDesc &desc) override;
+    [[nodiscard]] bool createPipeline(PipelineHandle at, const PipelineDesc &desc) override;
+    [[nodiscard]] bool createKernel(ComputeHandle at, const ComputeDesc &desc) override;
     [[nodiscard]] bool reload(const gpu::EngineShaders &shaders) override;
 
     void drawScene(const gpu::FrameUniforms &frame, gpu::ArenaBlock &instances,
@@ -250,6 +264,37 @@ class VulkanBackend final : public gpu::IGpuBackend
     [[nodiscard]] static VkBuffer _blockBuffer(const gpu::ArenaBlock &block) noexcept;
     //! Runs @p create, turning the AuraException an allocation that failed throws into a logged false.
     template <typename Create> [[nodiscard]] bool _created(const char *what, usize bytes, Create &&create);
+    //! Something destroy() took out of use; its destructor frees it. A type of its own rather than a
+    //! std::move_only_function, which the Android NDK's libc++ lacks, while std::function cannot hold what is moved in.
+    struct Grave
+    {
+        virtual ~Grave() = default;
+    };
+    template <typename Free> struct GraveOf final : Grave
+    {
+        explicit GraveOf(Free free) : free(std::move(free))
+        {
+        }
+        ~GraveOf() override
+        {
+            free();
+        }
+        GraveOf(const GraveOf &) = delete;
+        GraveOf &operator=(const GraveOf &) = delete;
+        GraveOf(GraveOf &&) = delete;
+        GraveOf &operator=(GraveOf &&) = delete;
+        Free free;
+    };
+    //! Runs @p free once the GPU has finished every frame submitted so far and the one being recorded: it is stamped
+    //! with the next frame's submission and run by the first beginFrame() that finds the timeline past it.
+    template <typename Free> void _bury(Free free)
+    {
+        _dying.push_back(std::make_unique<GraveOf<Free>>(std::move(free)));
+    }
+    //! Runs what the timeline is past @p reached for.
+    void _sweep(u64 reached);
+    //! Drops every cached descriptor set that may name a destroyed texture or buffer.
+    void _retireBindingSets();
     //! Records a copy of @p bytes into @p buffer at @p offset into the upload batch.
     void _copyIn(VkBuffer buffer, usize offset, std::span<const std::byte> bytes);
     //! @p buffers at bindings 0 and up as @p type; each shows at most @p maxBytes.
@@ -272,6 +317,7 @@ class VulkanBackend final : public gpu::IGpuBackend
     wma::IWindowManager *_window = nullptr;
     const JobSystem *_jobs = nullptr;
     gpu::GpuLimits _limits;
+    VSyncMode _presentMode = VSyncMode::Fifo; //!< The present.mode setting, as open() found it.
     usize _minDrawsToThread = 0;
     usize _minDrawsPerChunk = 1;
     /**
@@ -319,6 +365,10 @@ class VulkanBackend final : public gpu::IGpuBackend
     gpu::HandleTable<BufferHandle, Buffer> _buffers;
     gpu::HandleTable<ComputeHandle, Kernel> _kernels;
     gpu::HandleTable<PipelineHandle, Pipeline> _customPipelines;
+
+    std::vector<std::unique_ptr<Grave>> _dying; //!< Destroyed since the last frame was submitted.
+    //! (timeline value, grave) in submission order: what destroy() took out of use, waiting for the GPU.
+    std::deque<std::pair<u64, std::unique_ptr<Grave>>> _graveyard;
 
     std::vector<Frame> _frames;
     u32 _slot = 0; //!< The frame being recorded, or recorded next.

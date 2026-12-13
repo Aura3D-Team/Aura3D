@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, develop]
   pull_request:
-    branches: [main, dev]
+    branches: [main, develop]
 
 defaults:
   run:
@@ -88,6 +88,60 @@ jobs:
         run: >
           xvfb-run -a -s "-screen 0 1280x1024x24"
           sh -c 'AURA_TEST_DISPLAY="$DISPLAY" ctest --test-dir build/linux/debug --output-on-failure'
+
+  linux-asan:
+    # The tests and the loaders' fuzz targets under AddressSanitizer and UndefinedBehaviorSanitizer, as the linux-asan
+    # preset builds them. https://clang.llvm.org/docs/AddressSanitizer.html
+    name: Linux ASan + UBSan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    container:
+      image: arthurrl/vulkan-dev:lts
+      options: --user 0
+      credentials:
+        username: ${{ secrets.DOCKERHUB_USERNAME }}
+        password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build required Ink
+        id: ink
+        uses: ./.github/actions/setup-ink
+
+      - name: Build required wma
+        uses: ./.github/actions/setup-wma
+        with:
+          prefix: ${{ steps.ink.outputs.prefix }}
+          ref: ${{ env.WMA_REF }}
+
+      - name: Configure
+        # Mirrors CMakePresets.json's "linux-asan" preset; see linux-debug-build for why not the preset itself.
+        run: >
+          cmake -S . -B build/linux/asan -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
+          -DCMAKE_PREFIX_PATH="${{ steps.ink.outputs.prefix }}"
+          -DAURA_SANITIZE=address,undefined
+          -DAURA_ENABLE_LTO=OFF
+          -DAURA_BUILD_TESTS=ON
+          -DAURA_BUILD_FUZZERS=ON
+
+      - name: Build
+        run: cmake --build build/linux/asan --parallel
+
+      - name: Run tests and fuzz targets
+        # Leaks are not checked: the GPU drivers' own allocations would bury the engine's.
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: >
+          xvfb-run -a -s "-screen 0 1280x1024x24"
+          sh -c 'AURA_TEST_DISPLAY="$DISPLAY" ctest --test-dir build/linux/asan --output-on-failure'
 
   linux-release-build:
     name: Linux Release

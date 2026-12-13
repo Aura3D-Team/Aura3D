@@ -1,7 +1,14 @@
 cmake_minimum_required(VERSION 4.3.3)
 
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" AURA3D_VERSION LIMIT_COUNT 1)
-string(STRIP "${AURA3D_VERSION}" AURA3D_VERSION)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" AURA3D_VERSION_STRING LIMIT_COUNT 1)
+string(STRIP "${AURA3D_VERSION_STRING}" AURA3D_VERSION_STRING)
+# VERSION is Semantic Versioning, which may carry a pre-release part (1.0.0-rc.1); CMake's versions are numbers only, so
+# project() gets the numbers and AURA3D_VERSION_STRING keeps the whole. https://semver.org/#spec-item-9
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" AURA3D_VERSION "${AURA3D_VERSION_STRING}")
+if(NOT AURA3D_VERSION)
+    message(FATAL_ERROR "VERSION must start with MAJOR.MINOR.PATCH, not '${AURA3D_VERSION_STRING}'")
+endif()
+string(REPLACE "${AURA3D_VERSION}" "" AURA3D_PRERELEASE "${AURA3D_VERSION_STRING}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 
 project(Aura3D
@@ -49,6 +56,9 @@ set(AURA_CPU_LEVEL "" CACHE STRING "x86-64 microarchitecture level for Release b
 option(AURA_STATIC_RUNTIME "Link libstdc++ and libgcc statically (Linux, GCC)" OFF)
 # Comma-separated -fsanitize= list (thread, or address,undefined), for the linux-tsan / linux-asan presets. Empty: none.
 set(AURA_SANITIZE "" CACHE STRING "Sanitizers to build with: thread, or address,undefined")
+# Fuzz targets for the file loaders (tests/fuzz). With Clang they are libFuzzer binaries; with any other compiler they
+# replay seeds and mutations of them, and CTest runs them briefly. Meant for a sanitizer build (linux-asan).
+option(AURA_BUILD_FUZZERS "Build the loaders' fuzz targets" OFF)
 # Linux: open libvulkan with dlopen() instead of linking it, so a machine without a Vulkan loader falls back to
 # another backend instead of failing to start. Ignored on every other platform.
 option(AURA_VULKAN_DYNAMIC_LOADER "Open libvulkan at run time (Linux, Android)" ON)
@@ -222,6 +232,7 @@ target_compile_definitions(Aura3D PUBLIC
     AURA_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
     AURA_VERSION_MINOR=${PROJECT_VERSION_MINOR}
     AURA_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+    AURA_VERSION_PRERELEASE="${AURA3D_PRERELEASE}"
 )
 
 # stb_vorbis is third-party C that does not build warning-clean under the
@@ -430,9 +441,14 @@ endif()
 # Tests
 ################################################################################
 
-if(AURA_BUILD_TESTS)
+if(AURA_BUILD_TESTS OR AURA_BUILD_FUZZERS)
     enable_testing()
+endif()
+if(AURA_BUILD_TESTS)
     add_subdirectory(tests)
+endif()
+if(AURA_BUILD_FUZZERS)
+    add_subdirectory(tests/fuzz)
 endif()
 
 include(cmake/Install.cmake)

@@ -5,6 +5,7 @@
 
 #include "aura/Renderer/Vulkan/VkAura/VkLoader/VkLoader.h"
 #include <algorithm>
+#include <string>
 #include <vector>
 #include <vk_mem_alloc.h>
 
@@ -40,9 +41,9 @@ namespace vk
  * image comes back before the presentation engine is done with it. A third frame trades a little latency and memory
  * for more overlap of CPU and GPU.
  */
-[[nodiscard]] inline u32 GetMaxFramesInFlight() noexcept
+[[nodiscard]] inline u32 GetMaxFramesInFlight(const AuraSettings &settings) noexcept
 {
-    return static_cast<u32>(std::max(1, AuraSettings::get()->get(setting::rendererFramesInFlight)));
+    return static_cast<u32>(std::max(1, settings.get(setting::rendererFramesInFlight)));
 }
 
 //! Every depth buffer: 32-bit float needs no stencil here and every device can render to it.
@@ -98,6 +99,9 @@ struct VkDeviceData
     //! from a family that can.
     //! https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html#vkGetPhysicalDeviceSurfaceSupportKHR
     VkSurfaceKHR presentTo = VK_NULL_HANDLE;
+    //! The renderer.vulkan.gpu setting, as VulkanBackend read it: "integrated", "any", or anything else for a discrete
+    //! GPU. Its default lives in the settings table only.
+    std::string gpuPreference;
 };
 
 /**

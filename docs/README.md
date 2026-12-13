@@ -46,10 +46,13 @@ straight to whatever you need — each chapter links to the ones it builds on.
     glTF models with skinned animation, instancing and culling, compute and
     indirect draws, background asset loading, shader hot reload.
 16. **[Your Own Shaders](16-custom-pipelines.md)** — `createPipeline()` and
-    `drawPipeline()`: what a shader reads, in GLSL for Vulkan and WGSL
-    for WebGPU, and depth-map render targets.
+    `drawPipeline()`: what a shader reads, in WGSL for every backend, and
+    depth-map render targets.
 17. **[Shadows and Post-Processing](17-shadows-and-post-processing.md)** — not
     in the engine; what to build them from, and where to read how.
+18. **[API Stability and Support](18-stability-and-support.md)** — what the
+    version number promises from 1.0, what counts as public API, how
+    deprecation works, and which platforms and GPUs are supported.
 
 See also the [top-level README](../README.md) for the repository layout and
 CMake option reference, and `apps/Sandbox/main.cpp` / `apps/OrgLogo/main.cpp` /

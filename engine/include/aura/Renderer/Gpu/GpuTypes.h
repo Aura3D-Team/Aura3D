@@ -12,6 +12,7 @@
 #include <glm/glm.hpp>
 
 #include "aura/Core/AuraCore.h"
+#include "aura/Core/HandleTable.h"
 #include "aura/Core/Quad.h"
 #include "aura/Renderer/Gpu/FrameArena.h"
 #include "aura/Renderer/Pipeline.h"
@@ -122,6 +123,9 @@ struct GpuLimits
     //! https://docs.vulkan.org/spec/latest/chapters/limits.html#limits-maxBufferSize,
     //! https://www.w3.org/TR/webgpu/#dom-supported-limits-maxbuffersize
     u64 bufferSize = ~u64{0};
+    //! Frames the GPU may still be drawing when the CPU starts another: what a destroyed resource's slot waits for
+    //! before it is reused.
+    u32 framesInFlight = 3;
     PipelineLimits pipeline;
 };
 
@@ -192,60 +196,9 @@ struct KernelCall
 /// Counts one. The APIs call back on any thread they like, so it is atomic.
 void countApiError() noexcept;
 
-/// Objects by handle. GpuRenderer issues handles in creation order, from 1, and the backend's tables follow the same
-/// count, so a handle means the same object on both sides and finding it is a bounds check and a load.
-template <typename H, typename T> class HandleTable
-{
-  public:
-    H add(T value)
-    {
-        _entries.push_back(std::move(value));
-        return H{static_cast<u32>(_entries.size())};
-    }
-    /// The handle the next add() returns.
-    [[nodiscard]] H next() const noexcept
-    {
-        return H{static_cast<u32>(_entries.size()) + 1};
-    }
-
-    [[nodiscard]] T *find(H handle) noexcept
-    {
-        return handle.isValid() && handle.value() <= _entries.size() ? &_entries[handle.value() - 1] : nullptr;
-    }
-    [[nodiscard]] const T *find(H handle) const noexcept
-    {
-        return handle.isValid() && handle.value() <= _entries.size() ? &_entries[handle.value() - 1] : nullptr;
-    }
-    /// For a handle known to be one of these.
-    [[nodiscard]] T &operator[](H handle) noexcept
-    {
-        return _entries[handle.value() - 1];
-    }
-    [[nodiscard]] const T &operator[](H handle) const noexcept
-    {
-        return _entries[handle.value() - 1];
-    }
-
-    [[nodiscard]] auto begin() noexcept
-    {
-        return _entries.begin();
-    }
-    [[nodiscard]] auto end() noexcept
-    {
-        return _entries.end();
-    }
-    [[nodiscard]] usize size() const noexcept
-    {
-        return _entries.size();
-    }
-    void clear() noexcept
-    {
-        _entries.clear();
-    }
-
-  private:
-    std::vector<T> _entries;
-};
+/// Objects by handle. GpuRenderer issues the handles; a backend's tables put() its objects at the same ones, so a
+/// handle means the same object on both sides and finding it is a bounds check, a generation check and a load.
+template <typename H, typename T> using HandleTable = aura3d::HandleTable<H, T>;
 
 /**
  * @brief Descriptor sets or bind groups by what is bound in them, so one is written once and used until it is cleared.

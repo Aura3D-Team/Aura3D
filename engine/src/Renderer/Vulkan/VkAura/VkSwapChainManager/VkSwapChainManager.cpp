@@ -81,11 +81,11 @@ VkExtent2D *VkSwapChainManager::getExtent2D()
 }
 
 void VkSwapChainManager::createSwapChain(wma::WindowDetails *windowDetails, VkSurfaceKHR surface,
-                                         VkDeviceManager *vkDeviceManager, u32 layerCount, bool transparent)
+                                         VkDeviceManager *vkDeviceManager, VSyncMode presentMode, u32 layerCount,
+                                         bool transparent)
 {
     _choosedSurfaceFormat = _chooseSwapSurfaceFormat(_swapChainSupportDetails.formats);
-    _choosedPresentMode =
-        _chooseSwapPresentMode(_swapChainSupportDetails.presentModes, AuraSettings::get()->presentMode());
+    _choosedPresentMode = _chooseSwapPresentMode(_swapChainSupportDetails.presentModes, presentMode);
     _choosedExtent = chooseSwapExtent(_swapChainSupportDetails.capabilities, windowDetails);
     _outOfDate = false;
     _unverified = true;

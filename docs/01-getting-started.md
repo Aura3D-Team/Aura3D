@@ -6,10 +6,11 @@ the smallest possible Aura3D program.
 ## Prerequisites
 
 - CMake 4.3.3+, Ninja
-- A C++23 compiler (GCC 15 / Clang 22+)
-- Vulkan SDK, for the Vulkan backend, which compiles its shaders during the
-  build, so its `glslc` (or `glslangValidator`) must be found; the Android
-  NDK's own is picked up automatically. Optional: `-DAURA_ENABLE_VULKAN=OFF`
+- A C++23 compiler (GCC 16 / Clang 23)
+- For the Vulkan backend, [naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga)
+  31.0.1, which translates the WGSL shaders to SPIR-V during the build
+  (`cargo install naga-cli --version 31.0.1 --locked`). Without one on `PATH`,
+  the build installs it itself with `cargo`. Optional: `-DAURA_ENABLE_VULKAN=OFF`
 - A network connection for the first configure, which downloads
   [wgpu-native](https://github.com/gfx-rs/wgpu-native), the WebGPU backend's
   implementation. Optional too: `-DAURA_ENABLE_WEBGPU=OFF`, or

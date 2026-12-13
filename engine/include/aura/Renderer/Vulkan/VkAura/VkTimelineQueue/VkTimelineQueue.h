@@ -71,6 +71,12 @@ class VkTimelineQueue
      */
     void waitIdle();
 
+    //! The highest value a wait has seen the timeline reach: everything up to it is done. Asks the GPU nothing.
+    [[nodiscard]] u64 reached() const noexcept
+    {
+        return _completed;
+    }
+
     [[nodiscard]] VkQueue handle() const noexcept
     {
         return _queue;

@@ -75,10 +75,10 @@ Ref<WGPUTexture> WgpuTextureStore::_allocate(glm::uvec2 size, TextureFormat form
     return texture;
 }
 
-bool WgpuTextureStore::create(const TextureDesc &desc, std::span<const std::byte> pixels)
+bool WgpuTextureStore::create(TextureHandle handle, const TextureDesc &desc, std::span<const std::byte> pixels)
 {
     if (desc.format == TextureFormat::Depth)
-        return createAttachment(_entries.next(), {desc.width, desc.height}, desc.format);
+        return createAttachment(handle, {desc.width, desc.height}, desc.format);
     const u32 levels = desc.mipmaps ? mipLevelCount(desc.width, desc.height) : 1;
     WGPUTextureUsage usage = WGPUTextureUsage_CopyDst;
     if (levels > 1)
@@ -94,7 +94,7 @@ bool WgpuTextureStore::create(const TextureDesc &desc, std::span<const std::byte
         _generateMips(entry.texture.get(), nativeFormat(desc.format), levels);
     entry.view = Ref{wgpuTextureCreateView(entry.texture.get(), nullptr)};
     entry.sampler = _samplerFor(desc.sampler);
-    _entries.add(std::move(entry));
+    _entries.put(handle, std::move(entry));
     return true;
 }
 
@@ -127,7 +127,7 @@ bool WgpuTextureStore::createAttachment(TextureHandle handle, glm::uvec2 size, T
     if (Entry *existing = _entries.find(handle))
         *existing = std::move(entry);
     else
-        _entries.add(std::move(entry));
+        _entries.put(handle, std::move(entry));
     return true;
 }
 

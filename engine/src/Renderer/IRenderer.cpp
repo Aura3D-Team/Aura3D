@@ -241,10 +241,11 @@ void IRenderer::run(move_only_function<void(const Frame &)> onFrame)
         return;
 
     _lazyFrames = true;
-    const AuraSettings *settings = AuraSettings::get();
-    const std::filesystem::path shaders = settings->get(setting::pathShaders);
+    const std::filesystem::path shaders = _settings ? _settings->get(setting::pathShaders) : std::string{};
     //! Only watched when asked to, so release builds never stat.
-    auto watcher = settings->get(setting::rendererShaderHotReload) ? std::make_shared<FileWatcher>(shaders) : nullptr;
+    auto watcher = _settings && _settings->get(setting::rendererShaderHotReload)
+                       ? std::make_shared<FileWatcher>(shaders)
+                       : nullptr;
     //! Shared because the window's loop may copy its callable.
     windowMgr->process(
         [this, windowMgr, watcher, shaders,
@@ -423,7 +424,7 @@ TextureHandle IRenderer::createCheckerboardTexture(u32 size)
 bool IRenderer::updateMesh(MeshHandle mesh, std::span<const gfx::Vertex3D> vertices)
 {
     ensureFrame();
-    MeshRecord *record = isValidHandle(mesh) && mesh.value() <= _meshes.size() ? &_meshes[mesh.value() - 1] : nullptr;
+    MeshRecord *record = _meshes.find(mesh);
     if (!record || vertices.size() != record->vertexCount || !_updateVertexBuffer(record->vertexBuffer, vertices))
         return false;
     record->bounds = boundsOf(vertices);
@@ -459,11 +460,57 @@ MeshHandle IRenderer::createMesh(gfx::Mesh3D &&mesh)
     if (!isValidHandle(record.vertexBuffer) || !isValidHandle(record.indexBuffer))
     {
         INK_ERROR << "createMesh: backend failed to allocate the buffer pair";
+        //! Whichever of the two was made would otherwise live, unreachable, until cleanup().
+        (void)destroyVertexBuffer(record.vertexBuffer);
+        (void)destroyIndexBuffer(record.indexBuffer);
         return {};
     }
+    //! Not a GPU-visible slot: a mesh's handle may be reused at once.
+    return _meshes.add(record);
+}
 
-    _meshes.push_back(record);
-    return static_cast<MeshHandle>(_meshes.size()); // 1-based
+bool IRenderer::destroyMesh(MeshHandle mesh)
+{
+    const MeshRecord *record = _meshes.find(mesh);
+    if (!record)
+        return false;
+    (void)destroyVertexBuffer(record->vertexBuffer);
+    (void)destroyIndexBuffer(record->indexBuffer);
+    return _meshes.remove(mesh);
+}
+
+bool IRenderer::destroyMaterial(MaterialHandle material)
+{
+    if (!_materials.remove(material, _reuseTime()))
+        return false;
+    if (_currentMaterialHandle == material)
+        bindMaterial({});
+    return true;
+}
+
+bool IRenderer::destroyRenderTarget(RenderTargetHandle)
+{
+    return false;
+}
+
+bool IRenderer::destroyBuffer(BufferHandle)
+{
+    return false;
+}
+
+bool IRenderer::destroyPipeline(PipelineHandle)
+{
+    return false;
+}
+
+bool IRenderer::destroyCompute(ComputeHandle)
+{
+    return false;
+}
+
+u64 IRenderer::_reuseTime() const noexcept
+{
+    return 0;
 }
 
 void IRenderer::drawMesh(MeshHandle mesh, TextureHandle texture)
@@ -557,8 +604,7 @@ Aabb IRenderer::meshBounds(MeshHandle mesh) const
 
 MaterialHandle IRenderer::createMaterial(const Material &material)
 {
-    _materials.push_back(material);
-    return static_cast<MaterialHandle>(_materials.size()); // 1-based
+    return _materials.add(material);
 }
 
 void IRenderer::bindMaterial(MaterialHandle handle)
@@ -567,6 +613,11 @@ void IRenderer::bindMaterial(MaterialHandle handle)
     _currentMaterial = material ? *material : Material{};
     _currentMaterialHandle = material ? handle : MaterialHandle{};
     bindTexture(_currentMaterial.albedo);
+}
+
+bool IRenderer::deviceLost() const noexcept
+{
+    return false;
 }
 
 GpuTimingStats IRenderer::gpuTiming() const noexcept
@@ -651,18 +702,12 @@ gfx::MaterialUniforms IRenderer::materialUniforms(const Material &material) noex
 
 const IRenderer::MeshRecord *IRenderer::getMesh(MeshHandle handle) const
 {
-    if (!isValidHandle(handle) || handle.value() > _meshes.size())
-        return nullptr;
-
-    return &_meshes[handle.value() - 1];
+    return _meshes.find(handle);
 }
 
 const Material *IRenderer::getMaterial(MaterialHandle handle) const
 {
-    if (!isValidHandle(handle) || handle.value() > _materials.size())
-        return nullptr;
-
-    return &_materials[handle.value() - 1];
+    return _materials.find(handle);
 }
 
 void IRenderer::clearSharedResources()

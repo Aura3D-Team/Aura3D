@@ -58,6 +58,14 @@ class GpuRenderer final : public IRenderer
     IndexBufferHandle createIndexBuffer(std::vector<u16> &&indices) override;
     IndexBufferHandle createIndexBuffer(std::vector<u32> &&indices) override;
     MaterialHandle createMaterial(const Material &material) override;
+    bool destroyMaterial(MaterialHandle material) override;
+    bool destroyTexture(TextureHandle texture) override;
+    bool destroyRenderTarget(RenderTargetHandle target) override;
+    bool destroyBuffer(BufferHandle buffer) override;
+    bool destroyPipeline(PipelineHandle pipeline) override;
+    bool destroyCompute(ComputeHandle kernel) override;
+    bool destroyVertexBuffer(VertexBufferHandle buffer) override;
+    bool destroyIndexBuffer(IndexBufferHandle buffer) override;
     void setLights(std::span<const gfx::Light> lights) override;
     void setTransform(const gfx::TransformUBO &ubo) override;
 
@@ -86,6 +94,7 @@ class GpuRenderer final : public IRenderer
 
     bool reloadShaders(const std::filesystem::path &directory) override;
     [[nodiscard]] GpuTimingStats gpuTiming() const noexcept override;
+    [[nodiscard]] bool deviceLost() const noexcept override;
     [[nodiscard]] const IGpuDebugSource *gpuDebugSource() const noexcept override;
 
   private:
@@ -102,6 +111,7 @@ class GpuRenderer final : public IRenderer
         glm::uvec2 size{0};
         TextureFormat format = TextureFormat::Rgba8Unorm; //!< As asked for: Coverage8 even when it is kept as RGBA8.
         bool updatable = false;                           //!< updateTextureRegion() may write it.
+        bool target = false;                              //!< A render target's: destroyRenderTarget() frees it.
     };
     struct Target
     {
@@ -123,7 +133,10 @@ class GpuRenderer final : public IRenderer
     void _openRenderPass() override;
     bool _openRenderPass(RenderTargetHandle target) override;
     bool _updateVertexBuffer(VertexBufferHandle handle, std::span<const gfx::Vertex3D> vertices) override;
+    [[nodiscard]] u64 _reuseTime() const noexcept override;
 
+    //! Runs @p call, a frame call into the backend; an AuraException from it marks the device lost. False then.
+    template <typename Call> bool _survived(const char *what, Call &&call);
     //! Rebuilds what a lost surface or a resize invalidated. False leaves the window out of this frame.
     bool _readyWindow();
     bool _beginPass(RenderTargetHandle target);
@@ -133,6 +146,10 @@ class GpuRenderer final : public IRenderer
     //! @p handle where the engine's shaders can filter it as a colour; white for anything else.
     [[nodiscard]] TextureHandle _colour(TextureHandle handle);
     [[nodiscard]] u32 _materialIndex(MaterialHandle handle) const noexcept;
+    //! @p material into the backend's slot of @p handle, with what the shaders cannot sample replaced.
+    void _writeMaterial(MaterialHandle handle, const Material &material);
+    //! What still names @p handle after it was destroyed: materials using it as a map, and the bound texture.
+    void _forgetTexture(TextureHandle handle);
     //! Camera and lights as the next scene draw sees them, written again only after one changed.
     [[nodiscard]] const FrameUniforms *_scene();
     //! Memory for @p count instances, at a whole number of them from its block's start.
@@ -150,6 +167,10 @@ class GpuRenderer final : public IRenderer
     State _state = State::Closed;
     glm::uvec2 _passSize{0};
     bool _windowDrawn = false; //!< This frame had a pass on the window.
+    //! Frames begun since initialize(): the clock destroyed slots wait on (_reuseTime()).
+    u64 _framesBegun = 0;
+    bool _deviceLost = false;       //!< A frame call failed for good; see deviceLost().
+    RenderTargetHandle _passTarget; //!< What the open pass draws into; invalid for the window.
 
     HandleTable<VertexBufferHandle, u32> _vertexCounts;
     HandleTable<IndexBufferHandle, u32> _indexCounts;

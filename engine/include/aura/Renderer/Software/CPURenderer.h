@@ -28,6 +28,12 @@ class CPURenderer : public IRenderer
     IndexBufferHandle createIndexBuffer(std::vector<u16> &&indices) override;
     IndexBufferHandle createIndexBuffer(std::vector<u32> &&indices) override;
     TextureHandle createTexture(const TextureDesc &desc, std::span<const std::byte> pixels = {}) override;
+    bool destroyTexture(TextureHandle texture) override;
+    bool destroyRenderTarget(RenderTargetHandle target) override;
+    bool destroyBuffer(BufferHandle buffer) override;
+    bool destroyCompute(ComputeHandle kernel) override;
+    bool destroyVertexBuffer(VertexBufferHandle buffer) override;
+    bool destroyIndexBuffer(IndexBufferHandle buffer) override;
     void updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *pixels) override;
 
     void endRenderPass() override;
@@ -69,7 +75,7 @@ class CPURenderer : public IRenderer
     bool _updateVertexBuffer(VertexBufferHandle handle, std::span<const gfx::Vertex3D> vertices) override;
 
     void _createWindow(const char *title, const wma::WindowBackend &wBackend);
-    //! Resolves a 1-based texture handle to its base mip, or nullptr.
+    //! @p handle's base mip, or nullptr when it names no texture (any more).
     const Texture *_resolveTexture(TextureHandle handle) const;
 
     std::unique_ptr<CpuFrameBufferManager> _frameBufferManager;
@@ -81,10 +87,10 @@ class CPURenderer : public IRenderer
         bool srgb = false;
         bool depth = false;
     };
-    std::vector<RenderTarget> _renderTargets; //! handle - 1 == index
+    HandleTable<RenderTargetHandle, RenderTarget> _renderTargets;
     //! Where draws land: the window's framebuffer, or the open pass's target.
     CpuFrameBufferManager *_activeFrame = nullptr;
-    u32 _passTarget = 0;
+    RenderTargetHandle _passTarget; //!< Invalid for the window.
 
     //! Set once, in initialize(), before _createWindow() builds
     //! _frameBufferManager from it. Non-owning: Engine's JobSystem outlives
@@ -92,13 +98,14 @@ class CPURenderer : public IRenderer
     const JobSystem *_jobs = nullptr;
 
     u32 _clearColorU32 = 0;
-    std::vector<std::vector<std::byte>> _buffers; //! handle - 1 == index
+    //! Freed at once when destroyed: nothing but the CPU reads them, and only during a call.
+    HandleTable<BufferHandle, std::vector<std::byte>> _buffers;
     //! @p handle's bytes, or nullptr.
     [[nodiscard]] std::vector<std::byte> *_bufferOf(BufferHandle handle) noexcept;
-    std::vector<ComputeDesc> _kernels; //! handle - 1 == index; only buffers and cpu are used
-    std::vector<std::vector<gfx::Vertex3D>> _vertexBufferPool3d;
-    std::vector<std::vector<u32>> _indexBufferPool;
-    std::vector<std::vector<cpu::Texture>> _texturePool;
+    HandleTable<ComputeHandle, ComputeDesc> _kernels; //!< Only buffers and cpu are used.
+    HandleTable<VertexBufferHandle, std::vector<gfx::Vertex3D>> _vertexBufferPool3d;
+    HandleTable<IndexBufferHandle, std::vector<u32>> _indexBufferPool;
+    HandleTable<TextureHandle, std::vector<cpu::Texture>> _texturePool; //!< Each texture's mip chain.
 
     /// One transformed and lit vertex of the bound buffer, tagged with the
     /// draw that produced it.

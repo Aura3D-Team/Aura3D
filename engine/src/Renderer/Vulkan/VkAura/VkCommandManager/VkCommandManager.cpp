@@ -16,8 +16,8 @@ std::atomic<u64> g_nextManagerId{1};
 
 } // namespace
 
-VkCommandManager::VkCommandManager(VkDevice *device, u32 queueFamilyIndex)
-    : _device(device), _queueFamilyIndex(queueFamilyIndex),
+VkCommandManager::VkCommandManager(VkDevice *device, u32 queueFamilyIndex, u32 framesInFlight)
+    : _device(device), _queueFamilyIndex(queueFamilyIndex), _framesInFlight(framesInFlight),
       _managerId(g_nextManagerId.fetch_add(1, std::memory_order_relaxed))
 {
     // Command pools are created on demand, per thread, on first use.
@@ -93,7 +93,7 @@ VkCommandManager::ThreadPools &VkCommandManager::_threadPools()
     std::lock_guard<std::mutex> lock(_poolMutex);
     std::unique_ptr<ThreadPools> &pools = _threadCommandPools[threadId];
     if (!pools)
-        pools = std::make_unique<ThreadPools>();
+        pools = std::make_unique<ThreadPools>(_framesInFlight);
 
     cachedManagerId = _managerId;
     cachedPools = pools.get();
@@ -113,7 +113,7 @@ VkCommandPool VkCommandManager::getThreadCommandPool()
 std::vector<VkCommandBuffer> VkCommandManager::createCommandBuffer()
 {
     ThreadPools &pools = _threadPools();
-    std::vector<VkCommandBuffer> commandBuffers(GetMaxFramesInFlight(), VK_NULL_HANDLE);
+    std::vector<VkCommandBuffer> commandBuffers(_framesInFlight, VK_NULL_HANDLE);
 
     /*
      * One allocation per frame, each from that frame's own pool, rather than

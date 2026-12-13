@@ -68,7 +68,8 @@
         "CMAKE_PREFIX_PATH": "$env{LOCAL_PREFIX}",
         "AURA_SANITIZE": "address,undefined",
         "AURA_ENABLE_LTO": "OFF",
-        "AURA_BUILD_TESTS": "ON"
+        "AURA_BUILD_TESTS": "ON",
+        "AURA_BUILD_FUZZERS": "ON"
       }
     },
     {

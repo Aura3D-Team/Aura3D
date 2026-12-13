@@ -26,6 +26,7 @@ set(AURA_TEST_SUITES
     test_golden
     test_gpu_renderer
     test_gltf
+    test_handle_table
     test_image_loader
     test_mesh_loader
     test_renderer_factory
@@ -76,7 +77,9 @@ if(AURA_ENABLE_UI AND X11_FOUND AND NOT CMAKE_CROSSCOMPILING AND NOT APPLE)
     add_executable(test_frame_conformance test_frame_conformance.cpp XlibWindow.cpp)
     target_link_libraries(test_frame_conformance PRIVATE Aura3D::Aura3D X11::X11)
     add_test(NAME test_frame_conformance COMMAND test_frame_conformance)
-    set_tests_properties(test_frame_conformance PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    # RESOURCE_LOCK: it reads its windows back from the X server, so no other test may open windows there meanwhile.
+    # https://cmake.org/cmake/help/latest/prop_test/RESOURCE_LOCK.html
+    set_tests_properties(test_frame_conformance PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77 RESOURCE_LOCK test_display)
 endif()
 
 # The GPU backends on a real device, under the API's own validation. Like test_frame_conformance it opens windows, so it
@@ -85,7 +88,7 @@ if(NOT CMAKE_CROSSCOMPILING AND (AURA_ENABLE_VULKAN OR AURA_ENABLE_WEBGPU))
     add_executable(test_gpu_backends test_gpu_backends.cpp)
     target_link_libraries(test_gpu_backends PRIVATE Aura3D::Aura3D)
     add_test(NAME test_gpu_backends COMMAND test_gpu_backends)
-    set_tests_properties(test_gpu_backends PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
+    set_tests_properties(test_gpu_backends PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 RESOURCE_LOCK test_display)
 endif()
 
 # test_settings compares the committed schema and reference with what the engine generates.

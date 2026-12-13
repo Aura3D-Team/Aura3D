@@ -80,3 +80,32 @@ driver, not Aura3D.
 [ThreadSanitizer](https://clang.llvm.org/docs/ThreadSanitizer.html),
 [AddressSanitizer](https://clang.llvm.org/docs/AddressSanitizer.html),
 [GCC instrumentation options](https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html).
+
+## Fuzzing
+
+Every loader that reads a file a player can supply has a fuzz target in
+`tests/fuzz`: glTF and .glb, images, OBJ, and WAV and Ogg Vorbis audio. The
+`linux-asan` preset builds them (`AURA_BUILD_FUZZERS`) and CTest runs each over
+its seeds plus 2000 mutations, under AddressSanitizer and UBSan:
+
+```sh
+ctest --test-dir build/linux/asan -L fuzz --output-on-failure
+./build/linux/asan/tests/fuzz/fuzz_image --iterations 50000 build/linux/asan/tests/fuzz/corpus/fuzz_image
+```
+
+That driver replays and mutates; it does not search. For a real search, build
+with Clang, where the same targets are
+[libFuzzer](https://llvm.org/docs/LibFuzzer.html) binaries:
+
+```sh
+CXX=clang++-23 CC=clang-23 cmake --preset linux-asan -B build/linux/fuzz && cmake --build build/linux/fuzz
+./build/linux/fuzz/tests/fuzz/fuzz_gltf -max_total_time=600 build/linux/fuzz/tests/fuzz/corpus/fuzz_gltf
+```
+
+libink and libwma are prebuilt with GCC; if their archives hold GCC LTO
+objects, Clang cannot link them, and they need a Clang build of their own
+first. An input that fails one of the loaders that read a path is left in the
+temporary directory as
+`aura3d-fuzz-<pid>.<ext>`: add it to `tests/fuzz/corpus/<loader>/` with the fix,
+as `corpus/image/idat-zero-length.png` was.
+

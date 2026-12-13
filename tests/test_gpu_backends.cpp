@@ -208,6 +208,78 @@ void threadedRecordingKeepsOrder(IRenderer &renderer, const std::string &name)
     AURA_CHECK(pixels.at(1, 1)[1] > 250 && pixels.at(1, 1)[0] < 8, name + ": the batch drawn after them covers them");
 }
 
+void destroyedResourcesOutliveTheirFrames(IRenderer &renderer, const std::string &name)
+{
+    //! Destroyed while the frame that draws with them is still being recorded: freeing them at once would leave its
+    //! command buffer naming freed objects, which validation reports at submit.
+    //! https://docs.vulkan.org/spec/latest/chapters/cmdbuffers.html#commandbuffers-lifecycle
+    const RenderTargetHandle target = renderer.createRenderTarget({.width = kSize, .height = kSize});
+    const auto solid = [&](u8 r, u8 g, u8 b)
+    {
+        const std::array<u8, 16> texels{r, g, b, 255, r, g, b, 255, r, g, b, 255, r, g, b, 255};
+        return renderer.createTextureFromPixels(texels.data(), 2, 2);
+    };
+    const std::array<gfx::Quad, 1> cover{{{{0, 0}, gfx::packSize({kSize, kSize}), 0xFFFFFFFFu}}};
+    const TextureHandle red = solid(255, 0, 0);
+    const MeshHandle mesh = renderer.createMesh(square());
+    const BufferHandle buffer = renderer.createBuffer(64);
+
+    const Pixels first = drawInto(renderer, target,
+                                  [&]
+                                  {
+                                      renderer.drawQuads(cover, red);
+                                      renderer.setTransform(identity());
+                                      renderer.drawMesh(mesh, red);
+                                      AURA_CHECK(renderer.destroyTexture(red) && renderer.destroyMesh(mesh) &&
+                                                     renderer.destroyBuffer(buffer),
+                                                 name + ": resources are destroyed in the frame that draws them");
+                                  });
+    //! The quad alone at the corner; the mesh, lit, over the centre.
+    AURA_CHECK(first.at(1, 1)[0] > 250 && first.at(1, 1)[1] < 8 && first.at(kSize / 2, kSize / 2)[0] > 16 &&
+                   first.at(kSize / 2, kSize / 2)[1] < 8,
+               name + ": and that frame still shows them");
+
+    //! Their slots come back once the frames that could read them are done; a stale handle samples white.
+    for (int frame = 0; frame < 4; ++frame)
+        (void)drawInto(renderer, target,
+                       []
+                       {
+                       });
+    const TextureHandle green = solid(0, 255, 0);
+    const Pixels second = drawInto(renderer, target,
+                                   [&]
+                                   {
+                                       renderer.drawQuads(cover, green);
+                                   });
+    AURA_CHECK(second.at(kSize / 2, kSize / 2)[1] > 250 && second.at(kSize / 2, kSize / 2)[0] < 8,
+               name + ": a texture made afterwards draws its own texels");
+    const Pixels stale = drawInto(renderer, target,
+                                  [&]
+                                  {
+                                      renderer.drawQuads(cover, red);
+                                  });
+    AURA_CHECK(stale.at(kSize / 2, kSize / 2)[0] > 250 && stale.at(kSize / 2, kSize / 2)[1] > 250,
+               name + ": the destroyed one's handle samples white, not the texture that took its slot");
+
+    //! Many at once, over frames, so that the frees overlap the frames in flight.
+    for (int round = 0; round < 24; ++round)
+    {
+        const TextureHandle texture = solid(static_cast<u8>(round * 10), 0, 0);
+        const BufferHandle scratch = renderer.createBuffer(256);
+        const RenderTargetHandle extra = renderer.createRenderTarget({.width = 8, .height = 8});
+        (void)drawInto(renderer, target,
+                       [&]
+                       {
+                           renderer.drawQuads(cover, texture);
+                       });
+        AURA_CHECK(renderer.destroyTexture(texture) && renderer.destroyBuffer(scratch) &&
+                       renderer.destroyRenderTarget(extra),
+                   name + ": round " + std::to_string(round) + " frees what it made");
+    }
+    AURA_CHECK(renderer.destroyTexture(green) && renderer.destroyRenderTarget(target),
+               name + ": and the rest goes too");
+}
+
 //! @p workers > 1 records drawMeshes() on workers; 1 records every pass inline. Vulkan picks how a pass holds its
 //! commands from that, so both ways are run.
 void runBackend(RendererChoice backend, int workers)
@@ -244,6 +316,7 @@ void runBackend(RendererChoice backend, int workers)
     indirectDrawsReadArgumentsWrittenBetweenFrames(renderer, name);
     buffersRoundTrip(renderer, name);
     threadedRecordingKeepsOrder(renderer, name);
+    destroyedResourcesOutliveTheirFrames(renderer, name);
     AURA_CHECK(gpu::apiErrors() == errors, name + ": the API reported no errors");
 }
 

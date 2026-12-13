@@ -189,11 +189,11 @@ u32 VkBindlessTable::addSampler(VkSampler sampler)
     return _samplerCount++;
 }
 
-void VkBindlessTable::addMaterial(const gfx::MaterialUniforms &material)
+void VkBindlessTable::setMaterial(u32 slot, const gfx::MaterialUniforms &material)
 {
-    if (_materialCount == kMaterials)
+    if (slot >= kMaterials)
         return;
-    const VkDeviceSize offset = sizeof(material) * _materialCount++;
+    const VkDeviceSize offset = sizeof(material) * slot;
     std::memcpy(static_cast<std::byte *>(_materials.mappedData) + offset, &material, sizeof(material));
     VK_RESULT_CHECK(vmaFlushAllocation(_memory.getAllocator(), _materials.allocation, offset, sizeof(material)));
 }

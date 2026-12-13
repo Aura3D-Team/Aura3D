@@ -34,8 +34,12 @@ namespace gpu
  * GpuRenderer checks every argument, substitutes the defaults and decides what is drawn; a backend only translates. Its
  * part of the contract:
  *
- *   - **Handles.** A successful create call makes the next object of its kind, numbered from 1, and the handles passed
- *     later are those numbers (see HandleTable). A failed one, logged, makes none.
+ *   - **Handles.** GpuRenderer issues them and gives each create call the handle to make its object at; a backend
+ *     stores it there (HandleTable::put()), so a handle means the same object on both sides. A failed create, logged,
+ *     makes none. destroy() comes only for a handle that names an object, and the backend frees it once the GPU has
+ *     finished every frame submitted so far and the one being recorded. A destroyed handle's slot comes back in a
+ *     create call only after limits().framesInFlight more frames have begun, so a slot the GPU indexes (a texture's,
+ *     a material's) is never rewritten under a frame still drawing with it.
  *   - **Order.** A frame is beginFrame(), passes and work between them, submit(), and present() when acquireWindow()
  *     succeeded. Draws come inside a pass; copy*() and dispatch() in a frame but outside a pass; the rest outside a
  *     frame or between passes, taking effect before everything the frame has yet to submit.
@@ -103,26 +107,30 @@ class IGpuBackend
 
     /// @name Resources
     /// @{
-    [[nodiscard]] virtual bool createVertexBuffer(std::span<const gfx::Vertex3D> vertices) = 0;
+    [[nodiscard]] virtual bool createVertexBuffer(VertexBufferHandle at, std::span<const gfx::Vertex3D> vertices) = 0;
     /// @p indexBytes is 2 or 4.
-    [[nodiscard]] virtual bool createIndexBuffer(std::span<const std::byte> indices, u32 indexBytes) = 0;
+    [[nodiscard]] virtual bool createIndexBuffer(IndexBufferHandle at, std::span<const std::byte> indices,
+                                                 u32 indexBytes) = 0;
     /// @p pixels is level 0, or empty for transparent black. TextureFormat::Depth makes a depth map cleared to far.
-    [[nodiscard]] virtual bool createTexture(const TextureDesc &desc, std::span<const std::byte> pixels) = 0;
+    [[nodiscard]] virtual bool createTexture(TextureHandle at, const TextureDesc &desc,
+                                             std::span<const std::byte> pixels) = 0;
     virtual void writeTexture(TextureHandle texture, glm::uvec2 at, glm::uvec2 size,
                               std::span<const std::byte> texels) = 0;
     /// Level 0, rows tightly packed. Waits for the GPU; false where that is impossible.
     [[nodiscard]] virtual bool readTexture(TextureHandle texture, std::span<std::byte> texels) = 0;
 
     /// Makes @p target, and @p picture for what a shader samples of it, or gives both new storage for a new @p desc.
-    /// Either is the next handle of its kind or an existing one.
+    /// Either is a new handle or one this backend already has.
     [[nodiscard]] virtual bool buildTarget(RenderTargetHandle target, TextureHandle picture,
                                            const RenderTargetDesc &desc) = 0;
 
-    /// The first material made is the default one. @p maps: normal, metallic-roughness and emissive.
-    virtual void createMaterial(const gfx::MaterialUniforms &uniforms, const std::array<TextureHandle, 3> &maps) = 0;
+    /// Material slot @p at.slot(), which the engine's shaders read; an invalid @p at is slot 0, the default material.
+    /// @p maps: normal, metallic-roughness and emissive.
+    virtual void createMaterial(MaterialHandle at, const gfx::MaterialUniforms &uniforms,
+                                const std::array<TextureHandle, 3> &maps) = 0;
 
     /// Usable as uniform, storage, instance and draw-argument data; zero past @p initial.
-    [[nodiscard]] virtual bool createBuffer(usize bytes, std::span<const std::byte> initial) = 0;
+    [[nodiscard]] virtual bool createBuffer(BufferHandle at, usize bytes, std::span<const std::byte> initial) = 0;
     /// Outside a frame, after everything submitted so far.
     virtual void writeBuffer(BufferHandle buffer, usize offset, std::span<const std::byte> bytes) = 0;
     /// As readTexture().
@@ -131,8 +139,18 @@ class IGpuBackend
     virtual void copyToBuffer(const Slice &source, BufferHandle buffer, usize offset) = 0;
     virtual void copyToVertices(const Slice &source, VertexBufferHandle vertices) = 0;
 
-    [[nodiscard]] virtual bool createPipeline(const PipelineDesc &desc) = 0;
-    [[nodiscard]] virtual bool createKernel(const ComputeDesc &desc) = 0;
+    [[nodiscard]] virtual bool createPipeline(PipelineHandle at, const PipelineDesc &desc) = 0;
+    [[nodiscard]] virtual bool createKernel(ComputeHandle at, const ComputeDesc &desc) = 0;
+    /// Frees the object, after the frames that may still use it (see Handles above). A render target's picture comes
+    /// as a destroy() of its own TextureHandle, after the target's.
+    virtual void destroy(VertexBufferHandle handle) = 0;
+    virtual void destroy(IndexBufferHandle handle) = 0;
+    virtual void destroy(TextureHandle handle) = 0;
+    virtual void destroy(RenderTargetHandle handle) = 0;
+    virtual void destroy(MaterialHandle handle) = 0;
+    virtual void destroy(BufferHandle handle) = 0;
+    virtual void destroy(PipelineHandle handle) = 0;
+    virtual void destroy(ComputeHandle handle) = 0;
     /// Replaces the engine's own shaders, or none of them when one is rejected.
     [[nodiscard]] virtual bool reload(const EngineShaders &shaders) = 0;
     /// @}

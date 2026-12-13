@@ -94,7 +94,12 @@ r.createTextureFromFile(path);               // -> TextureHandle
 r.createTextureFromPixels(rgba, w, h);        // -> TextureHandle
 r.createCheckerboardTexture();                // -> TextureHandle (missing-asset fallback pattern)
 r.createSolidColorTexture(r, g, b, a);        // -> TextureHandle
+
+r.destroyMesh(mesh);                          // and destroyTexture, destroyMaterial, destroyBuffer,
+r.destroyTexture(texture);                    // destroyRenderTarget, destroyPipeline, destroyCompute
 ```
+A resource can be destroyed at any time, even in the frame that draws it: its
+memory goes once the GPU has finished the frames that may still use it.
 
 **Drawing**
 ```cpp
@@ -128,8 +133,30 @@ resource kind, so a `TextureHandle` cannot be passed where a `MeshHandle` is
 expected — the compiler rejects it). A default-constructed handle (`{}`) is
 the sentinel for "nothing" / "failed to create"; `isValidHandle(handle)` tests
 for it. A default material draws with `Material{}`, a material without an
-albedo samples white, and `drawBatch(..., {})` draws with vertex color alone. Those defaults do not
-make stale handles safe after a renderer switch.
+albedo samples white, and `drawBatch(..., {})` draws with vertex color alone.
+
+A handle also carries a generation (`handle.slot()` and `handle.generation()`):
+destroying a resource makes every copy of its handle stale, and a stale handle
+names nothing, even after another resource takes its place. It behaves like
+`{}`: a draw with it uses the default, a call that needs it returns false. A
+backend switch (`Engine::switchBackend`) starts every table over, so handles
+from before the switch must not be kept either.
+
+### Errors
+
+Only startup throws: `Engine` (or `initialize()`) throws `AuraException` when
+no backend can run on the machine. After that, nothing in the API throws for a
+reason your app or the machine can cause:
+
+| What failed | What you get |
+|---|---|
+| A create call: bad arguments, no memory, a shader the driver rejects | An invalid handle, and a log line saying why |
+| A call on a stale or wrong handle, at the wrong point of the frame, or a feature `caps()` does not list | `false` or nothing, and a log line |
+| The window's surface (minimized, Android pausing, a resize the driver refused) | Frames skip the window until a later frame rebuilds it |
+| The GPU itself (a driver reset, a removed GPU) | `deviceLost()` turns true and frames stop; a new `Engine` is the way back |
+
+Check `isValidHandle()` on what a create call returns where failure is
+possible, as for any allocation.
 
 ## The run loop
 

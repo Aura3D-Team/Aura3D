@@ -101,8 +101,14 @@ class VkBindlessTable
     void setTexture(u32 index, VkImageView view);
     /// The new sampler's slot; the first one's, with a warning, when all are taken.
     [[nodiscard]] u32 addSampler(VkSampler sampler);
-    /// The next one, up to kMaterials.
-    void addMaterial(const gfx::MaterialUniforms &material);
+    /**
+     * @brief Writes material @p slot (0 is the default one); past kMaterials it does nothing.
+     *
+     * A slot is given to a new material only once the frames that used the old one are done (HandleTable). A live one
+     * is written again when one of its maps was destroyed: a frame still in flight may then read either version, and
+     * both name textures that still exist, the old one being freed only after those frames.
+     */
+    void setMaterial(u32 slot, const gfx::MaterialUniforms &material);
 
     [[nodiscard]] VkDescriptorSetLayout layout() const noexcept
     {
@@ -119,8 +125,7 @@ class VkBindlessTable
     SetLayoutObject _layout;
     DescriptorPoolObject _pool;
     VkDescriptorSet _set = VK_NULL_HANDLE;
-    AllocatedBuffer _materials{}; //!< Mapped. Entries are only ever added, so no frame sees one change.
-    u32 _materialCount = 0;
+    AllocatedBuffer _materials{}; //!< Mapped, kMaterials entries.
     u32 _samplerCount = 0;
 };
 

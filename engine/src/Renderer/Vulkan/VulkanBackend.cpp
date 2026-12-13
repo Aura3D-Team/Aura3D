@@ -78,7 +78,8 @@ void VulkanBackend::_openDevice(AuraSettings &settings)
                                                  .vkEnabledLayers = {},
                                                  .concurrentQueueFlags = {},
                                                  .exclusiveQueueFlags = kQueue,
-                                                 .presentTo = *_surface->getSurface()});
+                                                 .presentTo = *_surface->getSurface(),
+                                                 .gpuPreference = settings.get(setting::vulkanGpu)});
     _device = *_deviceManager->getDevice();
 
     VulkanMemoryManager::Config memory = VulkanMemoryManager::loadConfig(&settings);
@@ -100,9 +101,11 @@ void VulkanBackend::_openDevice(AuraSettings &settings)
 void VulkanBackend::_openResources(AuraSettings &settings)
 {
     _limits = _queryLimits();
-    const u32 frames = GetMaxFramesInFlight();
+    const u32 frames = GetMaxFramesInFlight(settings);
+    _presentMode = settings.presentMode();
+    _limits.framesInFlight = frames;
     _frameSync = std::make_unique<VkFrameSync>(_device, frames);
-    _commands = std::make_unique<VkCommandManager>(_deviceManager->getDevice(), _queueFamily);
+    _commands = std::make_unique<VkCommandManager>(_deviceManager->getDevice(), _queueFamily, frames);
     _uploads = std::make_unique<VkUploadQueue>(*_memory, *_queue, _device, _commands->getThreadCommandPool());
     _table = std::make_unique<VkBindlessTable>(*_memory, _device);
     _textures = std::make_unique<VkTextureStore>(*_memory, *_uploads, *_queue, *_table, _device,
@@ -163,6 +166,9 @@ void VulkanBackend::close() noexcept
 {
     if (_device != VK_NULL_HANDLE)
         vkDeviceWaitIdle(_device);
+    //! The GPU is idle: whatever destroy() held back can go, before the memory and the device it came from.
+    _graveyard.clear();
+    _dying.clear();
 
     _recorder = {};
     _secondaries.clear();
@@ -246,7 +252,7 @@ bool VulkanBackend::_swapchainMatchesSurface()
 void VulkanBackend::_createSwapchain()
 {
     auto details = _drawableDetails();
-    _swapchain->createSwapChain(&details, *_surface->getSurface(), _deviceManager.get(), 2,
+    _swapchain->createSwapChain(&details, *_surface->getSurface(), _deviceManager.get(), _presentMode, 2,
                                 _window->transparentFramebuffer());
     const VkExtent2D extent = *_swapchain->getExtent2D();
     const std::vector<VkImage> &images = _swapchain->getSwapChainImages();
@@ -296,6 +302,7 @@ bool VulkanBackend::beginFrame([[maybe_unused]] bool timed)
         _frameSync->wait(*_queue, _slot);
     }
     //! From here on the GPU is done with everything this slot wrote last time.
+    _sweep(_queue->reached());
     Frame &frame = _frames[_slot];
     _commands->resetRenderPools(_slot);
     frame.arena->reset();
@@ -497,6 +504,9 @@ void VulkanBackend::submit(bool window)
     });
     _uploads->submitted(value);
     _frameSync->submitted(_slot, value);
+    for (std::unique_ptr<Grave> &grave : _dying)
+        _graveyard.emplace_back(value, std::move(grave));
+    _dying.clear();
     _slot = (_slot + 1) % static_cast<u32>(_frames.size());
 }
 

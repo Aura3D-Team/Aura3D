@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <utility>
 
 #include "aura/Core/AuraException/AuraException.h"
 #include "aura/Renderer/Vulkan/VkAura/VkBarrier/VkBarrier.h"
@@ -137,11 +138,23 @@ void VkTextureStore::_destroy(Entry &entry) noexcept
     entry = {};
 }
 
-bool VkTextureStore::create(const TextureDesc &desc, std::span<const std::byte> pixels)
+bool VkTextureStore::create(TextureHandle handle, const TextureDesc &desc, std::span<const std::byte> pixels)
 {
     if (desc.format == TextureFormat::Depth)
-        return createAttachment(_entries.next(), {desc.width, desc.height}, desc.format);
-    return _make(_entries.next(), desc, 0, pixels);
+        return createAttachment(handle, {desc.width, desc.height}, desc.format);
+    return _make(handle, desc, 0, pixels);
+}
+
+VkTextureStore::Entry VkTextureStore::take(TextureHandle handle)
+{
+    Entry entry = std::exchange(_entries[handle], Entry{});
+    _entries.remove(handle);
+    return entry;
+}
+
+void VkTextureStore::free(Entry &entry) noexcept
+{
+    _destroy(entry);
 }
 
 bool VkTextureStore::createAttachment(TextureHandle handle, glm::uvec2 size, TextureFormat format)
@@ -189,7 +202,7 @@ bool VkTextureStore::_make(TextureHandle handle, const TextureDesc &desc, VkImag
                                      desc.format == TextureFormat::Coverage8 ? kCoverageSwizzle : VkComponentMapping{});
         const Sampler &sampler = _samplerFor(desc.sampler);
         entry.sampler = sampler.sampler;
-        entry.reference = (handle.value() - 1) | sampler.slot << 16U;
+        entry.reference = (handle.slot() - 1) | sampler.slot << 16U;
         if (!pixels.empty())
             source = _uploads.stage(pixels);
         cmd = _uploads.commands();
@@ -222,14 +235,14 @@ bool VkTextureStore::_make(TextureHandle handle, const TextureDesc &desc, VkImag
         recordTransition(
             cmd, {.image = image, .from = ImageUse::TransferDst, .to = ImageUse::Sampled, .aspect = aspect});
 
-    _table.setTexture(handle.value() - 1, entry.view);
+    _table.setTexture(handle.slot() - 1, entry.view);
     if (Entry *existing = _entries.find(handle))
     {
         _destroy(*existing);
         *existing = entry;
     }
     else
-        _entries.add(entry);
+        _entries.put(handle, entry);
     return true;
 }
 

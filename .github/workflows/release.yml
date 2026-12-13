@@ -64,10 +64,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A tag with a pre-release part (v1.0.0-rc.1) makes a pre-release: https://semver.org/#spec-item-9
+          PRERELEASE=()
+          [[ "${{ github.ref_name }}" == *-* ]] && PRERELEASE=(--prerelease)
           gh release create "${{ github.ref_name }}" \
             --title "${{ github.ref_name }}" \
             --notes-file release_notes.md \
-            --draft
+            --draft "${PRERELEASE[@]}"
 
   linux-release:
     name: Package Linux

@@ -73,22 +73,33 @@ class WebGpuBackend final : public gpu::IGpuBackend
         return *_arena;
     }
 
-    [[nodiscard]] bool createVertexBuffer(std::span<const gfx::Vertex3D> vertices) override;
-    [[nodiscard]] bool createIndexBuffer(std::span<const std::byte> indices, u32 indexBytes) override;
-    [[nodiscard]] bool createTexture(const TextureDesc &desc, std::span<const std::byte> pixels) override;
+    [[nodiscard]] bool createVertexBuffer(VertexBufferHandle at, std::span<const gfx::Vertex3D> vertices) override;
+    [[nodiscard]] bool createIndexBuffer(IndexBufferHandle at, std::span<const std::byte> indices,
+                                         u32 indexBytes) override;
+    [[nodiscard]] bool createTexture(TextureHandle at, const TextureDesc &desc,
+                                     std::span<const std::byte> pixels) override;
     void writeTexture(TextureHandle texture, glm::uvec2 at, glm::uvec2 size,
                       std::span<const std::byte> texels) override;
     [[nodiscard]] bool readTexture(TextureHandle texture, std::span<std::byte> texels) override;
     [[nodiscard]] bool buildTarget(RenderTargetHandle target, TextureHandle picture,
                                    const RenderTargetDesc &desc) override;
-    void createMaterial(const gfx::MaterialUniforms &uniforms, const std::array<TextureHandle, 3> &maps) override;
-    [[nodiscard]] bool createBuffer(usize bytes, std::span<const std::byte> initial) override;
+    void createMaterial(MaterialHandle at, const gfx::MaterialUniforms &uniforms,
+                        const std::array<TextureHandle, 3> &maps) override;
+    void destroy(VertexBufferHandle handle) override;
+    void destroy(IndexBufferHandle handle) override;
+    void destroy(TextureHandle handle) override;
+    void destroy(RenderTargetHandle handle) override;
+    void destroy(MaterialHandle handle) override;
+    void destroy(BufferHandle handle) override;
+    void destroy(PipelineHandle handle) override;
+    void destroy(ComputeHandle handle) override;
+    [[nodiscard]] bool createBuffer(BufferHandle at, usize bytes, std::span<const std::byte> initial) override;
     void writeBuffer(BufferHandle buffer, usize offset, std::span<const std::byte> bytes) override;
     [[nodiscard]] bool readBuffer(BufferHandle buffer, usize offset, std::span<std::byte> out) override;
     void copyToBuffer(const gpu::Slice &source, BufferHandle buffer, usize offset) override;
     void copyToVertices(const gpu::Slice &source, VertexBufferHandle vertices) override;
-    [[nodiscard]] bool createPipeline(const PipelineDesc &desc) override;
-    [[nodiscard]] bool createKernel(const ComputeDesc &desc) override;
+    [[nodiscard]] bool createPipeline(PipelineHandle at, const PipelineDesc &desc) override;
+    [[nodiscard]] bool createKernel(ComputeHandle at, const ComputeDesc &desc) override;
     [[nodiscard]] bool reload(const gpu::EngineShaders &shaders) override;
 
     void drawScene(const gpu::FrameUniforms &frame, gpu::ArenaBlock &instances,
@@ -174,6 +185,9 @@ class WebGpuBackend final : public gpu::IGpuBackend
 
     [[nodiscard]] WGPUBindGroup _blockGroup(gpu::ArenaBlock &block, BlockUse use) const;
     [[nodiscard]] WGPUBindGroup _materialGroup(u32 material, TextureHandle albedo);
+    //! Drops every cached bind group, which may name a destroyed or rewritten object; WebGPU frees what they held once
+    //! the work using them is done.
+    void _forgetGroups();
     [[nodiscard]] WGPUBindGroup _textureGroup(TextureHandle texture);
     //! @p buffers at bindings 0 and up; each shows at most @p maxBytes.
     [[nodiscard]] WGPUBindGroup _bufferGroup(Groups &cache, WGPUBindGroupLayout layout,
@@ -214,7 +228,7 @@ class WebGpuBackend final : public gpu::IGpuBackend
     gpu::HandleTable<BufferHandle, Buffer> _buffers;
     gpu::HandleTable<ComputeHandle, Kernel> _kernels;
     gpu::HandleTable<PipelineHandle, Pipeline> _customPipelines;
-    std::vector<Material> _materials;
+    std::vector<Material> _materials;                            //!< By slot; 0 is the default one.
     std::unordered_map<u64, Ref<WGPUBindGroup>> _materialGroups; //!< By material and albedo.
     //! The last of them _materialGroup() returned; cleared with the map.
     struct

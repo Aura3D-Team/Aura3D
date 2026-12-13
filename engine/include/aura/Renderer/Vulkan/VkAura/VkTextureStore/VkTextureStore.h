@@ -47,9 +47,10 @@ class VkTextureStore
     VkTextureStore(const VkTextureStore &) = delete;
     VkTextureStore &operator=(const VkTextureStore &) = delete;
 
-    /// The next texture. @p pixels is level 0, tightly packed; empty leaves it transparent black, or a depth map far.
-    [[nodiscard]] bool create(const TextureDesc &desc, std::span<const std::byte> pixels);
-    /// What a pass draws into and a shader then samples, clamped: the next texture, or new storage for an existing one,
+    /// The texture at @p handle. @p pixels is level 0, tightly packed; empty leaves it transparent black, or a depth
+    /// map far.
+    [[nodiscard]] bool create(TextureHandle handle, const TextureDesc &desc, std::span<const std::byte> pixels);
+    /// What a pass draws into and a shader then samples, clamped: a new texture, or new storage for an existing one,
     /// which the GPU must be done with. It starts as create() without pixels leaves it.
     [[nodiscard]] bool createAttachment(TextureHandle handle, glm::uvec2 size, TextureFormat format);
     /// Goes out with the next frame submitted, ahead of its draws.
@@ -57,6 +58,12 @@ class VkTextureStore
     /// Level 0 of an attachment, after every frame submitted so far.
     [[nodiscard]] bool read(TextureHandle handle, std::span<std::byte> texels);
 
+    /// Takes @p handle's texture out of the store, for free() once the GPU is done with it. Its bindless slot keeps
+    /// the old view until a new texture takes the slot: partially bound, it is never read.
+    /// https://docs.vulkan.org/spec/latest/chapters/features.html#features-descriptorBindingPartiallyBound
+    [[nodiscard]] Entry take(TextureHandle handle);
+    /// Destroys what take() returned.
+    void free(Entry &entry) noexcept;
     /// @p handle's texture, which must exist.
     [[nodiscard]] const Entry &operator[](TextureHandle handle) const noexcept
     {

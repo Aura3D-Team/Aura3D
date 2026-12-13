@@ -18,8 +18,9 @@
 #include "aura/Core/AuraCore.h"
 #include "aura/Core/AuraSettings/AuraSettings.h"
 #include "aura/Core/Culling.h"
-#include "aura/Core/Quad.h"
+#include "aura/Core/HandleTable.h"
 #include "aura/Core/Profiling/GpuTiming.h"
+#include "aura/Core/Quad.h"
 #include "aura/Renderer/Compute.h"
 #include "aura/Renderer/Material.h"
 #include "aura/Renderer/Pipeline.h"
@@ -54,8 +55,17 @@ using Frame = wma::Frame;
  * GPU APIs, and cpu::CPURenderer. What they have in common, the frame's state machine and the mesh, material and light
  * registries, is here; what one of them may lack is announced by caps() and does nothing, logged, when called anyway.
  *
- * A resource is named by a handle, valid until cleanup(); an invalid one stands for "failed" when returned, and for the
- * default (the window, a white texture, the default Material) when passed.
+ * A resource is named by a handle, valid until its destroy call or cleanup(); an invalid one stands for "failed" when
+ * returned, and for the default (the window, a white texture, the default Material) when passed. A handle kept after
+ * its resource was destroyed names nothing, even once another resource has taken its place (Handle::generation()).
+ *
+ * **Errors.** Only initialize() throws, and only when this machine cannot run the backend at all, so that Engine can
+ * try the next one. Past it nothing here throws for a reason an app or the machine can cause:
+ *  - a create call that fails (bad arguments, no memory, a shader the driver rejects) returns an invalid handle and
+ *    logs why;
+ *  - a call that does something returns false, or does nothing, and logs, when it cannot: a wrong handle, the wrong
+ *    point in the frame, a feature caps() does not list;
+ *  - a lost window surface is rebuilt by a later frame, and a lost device ends the frames: see deviceLost().
  *
  * Everything here belongs to the thread that runs the loop.
  */
@@ -87,6 +97,11 @@ class IRenderer
     [[nodiscard]] virtual RendererCaps caps() const noexcept;
 
     virtual wma::IWindowManager *getWindowManager();
+    /// What initialize() was given; null before it. Nothing in the renderer reads settings from anywhere else.
+    [[nodiscard]] const AuraSettings *settings() const noexcept
+    {
+        return _settings;
+    }
     /// The window as it was asked for; renderTargetSize() is what it became, in pixels.
     [[nodiscard]] const wma::WindowDetails &getWindowDetails() const
     {
@@ -358,6 +373,33 @@ class IRenderer
     [[nodiscard]] std::span<const gfx::Light> lights() const noexcept;
     /// @}
 
+    /// @name Destroying resources
+    /// Each call frees its resource and makes the handle stale at once: from then on the handle names nothing, as an
+    /// invalid one does, even after another resource takes its place. The memory goes when the GPU has finished the
+    /// frames that may still use it, so a resource drawn earlier in this frame can be destroyed right away. Every call
+    /// returns false, and does nothing, when the handle names nothing of its kind.
+    /// @code
+    /// renderer.destroyMesh(level.terrain);  // its vertex and index buffers go with it
+    /// renderer.destroyTexture(level.atlas);
+    /// level = {};
+    /// @endcode
+    /// @{
+    /// Its vertex and index buffers too.
+    bool destroyMesh(MeshHandle mesh);
+    /// Draws that name it afterwards use the default Material.
+    virtual bool destroyMaterial(MaterialHandle material);
+    /// Draws that sample it afterwards sample white. Not a render target's texture: destroyRenderTarget() frees both.
+    virtual bool destroyTexture(TextureHandle texture) = 0;
+    /// With its texture (renderTargetTexture()).
+    virtual bool destroyRenderTarget(RenderTargetHandle target);
+    virtual bool destroyBuffer(BufferHandle buffer);
+    virtual bool destroyPipeline(PipelineHandle pipeline);
+    virtual bool destroyCompute(ComputeHandle kernel);
+    /// Buffers made with createVertexBuffer() and createIndexBuffer(); a mesh's go with destroyMesh().
+    virtual bool destroyVertexBuffer(VertexBufferHandle buffer) = 0;
+    virtual bool destroyIndexBuffer(IndexBufferHandle buffer) = 0;
+    /// @}
+
     /// @name Drawing
     /// @{
 
@@ -475,6 +517,10 @@ class IRenderer
 
     /// GPU time of the last frame the GPU finished. Measured in AURA_PROFILE_FRAME builds once setGpuTimingEnabled()
     /// or `renderer.gpu_timing` turns it on; otherwise, and in software, it says it is unavailable.
+    /// The GPU is gone for good (a driver reset, a GPU removed, a crash on it): no frame begins any more, and nothing
+    /// in the frame loop throws because of it. A new Engine, or a switch to another backend, is the way back.
+    /// https://docs.vulkan.org/spec/latest/chapters/devsandqueues.html#devsandqueues-lost-device
+    [[nodiscard]] virtual bool deviceLost() const noexcept;
     [[nodiscard]] virtual GpuTimingStats gpuTiming() const noexcept;
     /// Off by default: reading a frame's queries back costs about a microsecond of CPU.
     void setGpuTimingEnabled(bool enabled) noexcept;
@@ -537,28 +583,34 @@ class IRenderer
     //! @p mesh at @p model lies wholly outside @p frustum, so drawing it would draw nothing.
     [[nodiscard]] static bool culled(const MeshRecord &mesh, const glm::mat4 &model, const Frustum &frustum) noexcept;
 
-    //! Resolves a 1-based MeshHandle, or nullptr when it does not refer to a mesh.
+    //! The mesh @p handle names, or nullptr when it names none (any more).
     const MeshRecord *getMesh(MeshHandle handle) const;
 
-    //! Resolves a 1-based MaterialHandle, or nullptr when unknown.
+    //! The material @p handle names, or nullptr when it names none (any more).
     const Material *getMaterial(MaterialHandle handle) const;
+
+    //! When a slot freed now may be reused: 0 for at once. A GPU backend's slots wait for the frames in flight, as
+    //! the GPU indexes materials and textures by slot. See HandleTable::remove().
+    [[nodiscard]] virtual u64 _reuseTime() const noexcept;
 
     //! Drops every mesh and material, and what is bound. Backends call this from cleanup(), as the buffers die with
     //! their own pools.
     void clearSharedResources();
 
     wma::WindowDetails _windowDetails; //! Copy of current platform dimension attributes
+    //! From initialize(); see settings().
+    const AuraSettings *_settings = nullptr;
     //! Declared before anything a backend builds on it, and reset by each backend's cleanup().
     std::unique_ptr<wma::IWindowManager> _windowManagerApi;
     //! Backends create their queries lazily, on the first frame that sees this set.
     bool _gpuTimingEnabled = false;
 
-    std::vector<MeshRecord> _meshes;  //! Mesh registry; handle == index + 1
+    HandleTable<MeshHandle, MeshRecord> _meshes;
     std::vector<DrawItem> _instanceItems; //! drawMeshInstanced()'s scratch, kept so a frame does not allocate
     std::vector<gfx::BatchVertex> _quadVertices; //! drawQuads()' fallback scratch, likewise
     std::vector<u32> _quadIndices;
     std::vector<gfx::Quad> _quadScratch; //! allocateQuads()' storage where the backend has none of its own
-    std::vector<Material> _materials; //! Material registry; handle == index + 1
+    HandleTable<MaterialHandle, Material> _materials;
     std::vector<gfx::Light> _lights{gfx::Light{}, gfx::Light{.type = gfx::LightType::Ambient, .intensity = 0.15f}};
     //! The directional and punctual lights packed for a shader.
     [[nodiscard]] gfx::LightingUBO lighting() const noexcept;

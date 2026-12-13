@@ -34,35 +34,35 @@ std::unique_ptr<gpu::ArenaBlock> WebGpuBackend::_createBlock(usize bytes) const
     return block;
 }
 
-bool WebGpuBackend::createVertexBuffer(std::span<const gfx::Vertex3D> vertices)
+bool WebGpuBackend::createVertexBuffer(VertexBufferHandle at, std::span<const gfx::Vertex3D> vertices)
 {
     Ref<WGPUBuffer> buffer = _device->createBuffer("Aura3D vertices", vertices.size_bytes(),
                                                    WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst,
                                                    std::as_bytes(vertices));
     if (!buffer)
         return false;
-    _vertexBuffers.add(std::move(buffer));
+    _vertexBuffers.put(at, std::move(buffer));
     return true;
 }
 
-bool WebGpuBackend::createIndexBuffer(std::span<const std::byte> indices, u32 indexBytes)
+bool WebGpuBackend::createIndexBuffer(IndexBufferHandle at, std::span<const std::byte> indices, u32 indexBytes)
 {
     Ref<WGPUBuffer> buffer =
         _device->createBuffer("Aura3D indices", indices.size(), WGPUBufferUsage_Index, indices);
     if (!buffer)
         return false;
-    _indexBuffers.add({std::move(buffer), indexBytes == 2 ? WGPUIndexFormat_Uint16 : WGPUIndexFormat_Uint32});
+    _indexBuffers.put(at, {std::move(buffer), indexBytes == 2 ? WGPUIndexFormat_Uint16 : WGPUIndexFormat_Uint32});
     return true;
 }
 
-bool WebGpuBackend::createBuffer(usize bytes, std::span<const std::byte> initial)
+bool WebGpuBackend::createBuffer(BufferHandle at, usize bytes, std::span<const std::byte> initial)
 {
     constexpr WGPUBufferUsage kUsage = WGPUBufferUsage_Storage | WGPUBufferUsage_Uniform | WGPUBufferUsage_Vertex |
                                        WGPUBufferUsage_Indirect | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
     Ref<WGPUBuffer> buffer = _device->createBuffer("Aura3D buffer", bytes, kUsage, initial);
     if (!buffer)
         return false;
-    _buffers.add({std::move(buffer), bytes, {}});
+    _buffers.put(at, {std::move(buffer), bytes, {}});
     return true;
 }
 
@@ -108,9 +108,9 @@ void WebGpuBackend::copyToVertices(const gpu::Slice &source, VertexBufferHandle 
 
 // Textures and targets
 
-bool WebGpuBackend::createTexture(const TextureDesc &desc, std::span<const std::byte> pixels)
+bool WebGpuBackend::createTexture(TextureHandle at, const TextureDesc &desc, std::span<const std::byte> pixels)
 {
-    return _textures->create(desc, pixels);
+    return _textures->create(at, desc, pixels);
 }
 
 void WebGpuBackend::writeTexture(TextureHandle texture, glm::uvec2 at, glm::uvec2 size,
@@ -147,27 +147,92 @@ bool WebGpuBackend::buildTarget(RenderTargetHandle handle, TextureHandle picture
     {
         *existing = std::move(target);
         //! The texture changed under its handle, so every group that views it is stale.
-        _materialGroups.clear();
-        _lastMaterial = {};
-        _textureGroups.clear();
-        for (Pipeline &pipeline : _customPipelines)
-            pipeline.textureGroups.clear();
+        _forgetGroups();
     }
     else
-        _targets.add(std::move(target));
+        _targets.put(handle, std::move(target));
     return true;
 }
 
-void WebGpuBackend::createMaterial(const gfx::MaterialUniforms &uniforms, const std::array<TextureHandle, 3> &maps)
+void WebGpuBackend::createMaterial(MaterialHandle at, const gfx::MaterialUniforms &uniforms,
+                                   const std::array<TextureHandle, 3> &maps)
 {
-    _materials.push_back({_device->createBuffer("Aura3D material", sizeof(uniforms), WGPUBufferUsage_Uniform,
-                                                std::as_bytes(std::span{&uniforms, 1})),
-                          maps});
+    const usize slot = at.isValid() ? at.slot() : 0;
+    if (slot >= _materials.size())
+        _materials.resize(slot + 1);
+    //! A new buffer rather than a write into the old one, which a frame in flight may still read.
+    _materials[slot] = {_device->createBuffer("Aura3D material", sizeof(uniforms), WGPUBufferUsage_Uniform,
+                                              std::as_bytes(std::span{&uniforms, 1})),
+                        maps};
+    _forgetGroups();
+}
+
+// Destroying: WebGPU objects stay alive while submitted work uses them, so releasing ours never invalidates a frame.
+// https://www.w3.org/TR/webgpu/#buffer-destruction
+
+void WebGpuBackend::_forgetGroups()
+{
+    _materialGroups.clear();
+    _lastMaterial = {};
+    _textureGroups.clear();
+    for (Pipeline &pipeline : _customPipelines)
+    {
+        pipeline.textureGroups.clear();
+        pipeline.bufferGroups.clear();
+    }
+    for (Kernel &kernel : _kernels)
+        kernel.groups.clear();
+    for (Buffer &buffer : _buffers)
+        buffer.instances = {};
+}
+
+void WebGpuBackend::destroy(VertexBufferHandle handle)
+{
+    _vertexBuffers.remove(handle);
+}
+
+void WebGpuBackend::destroy(IndexBufferHandle handle)
+{
+    _indexBuffers.remove(handle);
+}
+
+void WebGpuBackend::destroy(TextureHandle handle)
+{
+    _forgetGroups();
+    _textures->destroy(handle);
+}
+
+void WebGpuBackend::destroy(RenderTargetHandle handle)
+{
+    _targets.remove(handle);
+}
+
+void WebGpuBackend::destroy(MaterialHandle handle)
+{
+    if (handle.slot() < _materials.size())
+        _materials[handle.slot()] = {};
+    _forgetGroups();
+}
+
+void WebGpuBackend::destroy(BufferHandle handle)
+{
+    _forgetGroups();
+    _buffers.remove(handle);
+}
+
+void WebGpuBackend::destroy(PipelineHandle handle)
+{
+    _customPipelines.remove(handle);
+}
+
+void WebGpuBackend::destroy(ComputeHandle handle)
+{
+    _kernels.remove(handle);
 }
 
 // Shaders
 
-bool WebGpuBackend::createPipeline(const PipelineDesc &desc)
+bool WebGpuBackend::createPipeline(PipelineHandle at, const PipelineDesc &desc)
 {
     Pipeline pipeline;
     pipeline.vertex = _device->createShader("pipeline vertex shader", desc.vertex.wgsl);
@@ -204,7 +269,7 @@ bool WebGpuBackend::createPipeline(const PipelineDesc &desc)
     for (const Target &target : _targets)
         if (!_variant(pipeline, target.formats))
             return false;
-    _customPipelines.add(std::move(pipeline));
+    _customPipelines.put(at, std::move(pipeline));
     return true;
 }
 
@@ -216,7 +281,7 @@ WGPURenderPipeline WebGpuBackend::_variant(Pipeline &pipeline, const PassFormats
     return pipeline.variants.add(formats, createRenderPipeline(*_device, pipeline.recipe, formats)).get();
 }
 
-bool WebGpuBackend::createKernel(const ComputeDesc &desc)
+bool WebGpuBackend::createKernel(ComputeHandle at, const ComputeDesc &desc)
 {
     const Ref<WGPUShaderModule> module = _device->createShader("compute kernel", desc.shader.wgsl);
     if (!module)
@@ -241,7 +306,7 @@ bool WebGpuBackend::createKernel(const ComputeDesc &desc)
                           });
     if (!accepted || !kernel.pipeline)
         return false;
-    _kernels.add(std::move(kernel));
+    _kernels.put(at, std::move(kernel));
     return true;
 }
 

@@ -107,6 +107,18 @@ class StubRenderer : public IRenderer
     {
         return {};
     }
+    bool destroyTexture(TextureHandle texture) override
+    {
+        return textures.erase(texture) > 0;
+    }
+    bool destroyVertexBuffer(VertexBufferHandle) override
+    {
+        return false;
+    }
+    bool destroyIndexBuffer(IndexBufferHandle) override
+    {
+        return false;
+    }
 
   protected:
     FrameReach _acquireFrame() override

@@ -130,7 +130,7 @@ void VkDeviceManager::_setBestDevice(VkInstance vkInstance)
 
     u64 bestScore = 0;
     std::string rejected;
-    const std::string gpuPreference = aura3d::AuraSettings::get()->get(aura3d::setting::vulkanGpu);
+    const std::string &gpuPreference = _vkDeviceCreationData.gpuPreference;
 
     for (const VkPhysicalDevice &device : devices)
     {

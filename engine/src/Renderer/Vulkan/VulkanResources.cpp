@@ -86,27 +86,27 @@ template <typename Create> bool VulkanBackend::_created(const char *what, usize 
     }
 }
 
-bool VulkanBackend::createVertexBuffer(std::span<const gfx::Vertex3D> vertices)
+bool VulkanBackend::createVertexBuffer(VertexBufferHandle at, std::span<const gfx::Vertex3D> vertices)
 {
     return _created("a vertex buffer", vertices.size_bytes(),
                     [&]
                     {
-                        _vertexBuffers.add(
-                            _uploads->createBuffer(std::as_bytes(vertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
+                        _vertexBuffers.put(
+                            at, _uploads->createBuffer(std::as_bytes(vertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
                     });
 }
 
-bool VulkanBackend::createIndexBuffer(std::span<const std::byte> indices, u32 indexBytes)
+bool VulkanBackend::createIndexBuffer(IndexBufferHandle at, std::span<const std::byte> indices, u32 indexBytes)
 {
     return _created("an index buffer", indices.size(),
                     [&]
                     {
-                        _indexBuffers.add({_uploads->createBuffer(indices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT),
-                                           indexBytes == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32});
+                        _indexBuffers.put(at, {_uploads->createBuffer(indices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT),
+                                               indexBytes == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32});
                     });
 }
 
-bool VulkanBackend::createBuffer(usize bytes, std::span<const std::byte> initial)
+bool VulkanBackend::createBuffer(BufferHandle at, usize bytes, std::span<const std::byte> initial)
 {
     //! Device-local: kernels write it and draws read it, many times a frame, and over PCIe from system memory each
     //! access would cross the bus. The CPU reaches it through copies, as for any GPU-only resource:
@@ -134,7 +134,7 @@ bool VulkanBackend::createBuffer(usize bytes, std::span<const std::byte> initial
                             _memory->destroyBuffer(memory);
                             throw;
                         }
-                        _buffers.add({.memory = memory, .bytes = bytes});
+                        _buffers.put(at, {.memory = memory, .bytes = bytes});
                     });
 }
 
@@ -211,9 +211,9 @@ void VulkanBackend::copyToVertices(const gpu::Slice &source, VertexBufferHandle 
 
 // Textures and targets
 
-bool VulkanBackend::createTexture(const TextureDesc &desc, std::span<const std::byte> pixels)
+bool VulkanBackend::createTexture(TextureHandle at, const TextureDesc &desc, std::span<const std::byte> pixels)
 {
-    return _textures->create(desc, pixels);
+    return _textures->create(at, desc, pixels);
 }
 
 void VulkanBackend::writeTexture(TextureHandle texture, glm::uvec2 at, glm::uvec2 size,
@@ -277,7 +277,7 @@ bool VulkanBackend::buildTarget(RenderTargetHandle handle, TextureHandle picture
 
     if (!existing)
     {
-        _targets.add(target);
+        _targets.put(handle, target);
         return true;
     }
     discard(*existing);
@@ -290,18 +290,19 @@ bool VulkanBackend::buildTarget(RenderTargetHandle handle, TextureHandle picture
     return true;
 }
 
-void VulkanBackend::createMaterial(const gfx::MaterialUniforms &uniforms, const std::array<TextureHandle, 3> &maps)
+void VulkanBackend::createMaterial(MaterialHandle at, const gfx::MaterialUniforms &uniforms,
+                                   const std::array<TextureHandle, 3> &maps)
 {
     gfx::MaterialUniforms material = uniforms;
     material.normalRef = (*_textures)[maps[0]].reference;
     material.metallicRoughnessRef = (*_textures)[maps[1]].reference;
     material.emissiveRef = (*_textures)[maps[2]].reference;
-    _table->addMaterial(material);
+    _table->setMaterial(at.isValid() ? at.slot() : 0, material);
 }
 
 // Shaders
 
-bool VulkanBackend::createPipeline(const PipelineDesc &desc)
+bool VulkanBackend::createPipeline(PipelineHandle at, const PipelineDesc &desc)
 {
     Pipeline pipeline;
     pipeline.vertex = createShaderModule(_device, desc.vertex.spirv);
@@ -333,7 +334,7 @@ bool VulkanBackend::createPipeline(const PipelineDesc &desc)
     for (const Target &target : _targets)
         if (_variant(pipeline, target.formats) == VK_NULL_HANDLE)
             return false;
-    _customPipelines.add(std::move(pipeline));
+    _customPipelines.put(at, std::move(pipeline));
     return true;
 }
 
@@ -347,7 +348,7 @@ VkPipeline VulkanBackend::_variant(Pipeline &pipeline, const PassFormats &format
         .get();
 }
 
-bool VulkanBackend::createKernel(const ComputeDesc &desc)
+bool VulkanBackend::createKernel(ComputeHandle at, const ComputeDesc &desc)
 {
     const ShaderModuleObject module = createShaderModule(_device, desc.shader.spirv);
     if (!module)
@@ -364,8 +365,120 @@ bool VulkanBackend::createKernel(const ComputeDesc &desc)
         createComputePipeline(_device, _pipelineCache->handle(), kernel.layout.get(), module.get(), desc.entry);
     if (!kernel.pipeline)
         return false;
-    _kernels.add(std::move(kernel));
+    _kernels.put(at, std::move(kernel));
     return true;
+}
+
+// Destroying
+
+void VulkanBackend::_sweep(u64 reached)
+{
+    while (!_graveyard.empty() && _graveyard.front().first <= reached)
+    {
+        _graveyard.pop_front(); //!< The grave's destructor frees it.
+    }
+}
+
+void VulkanBackend::_retireBindingSets()
+{
+    //! Every cached set that may name the object goes, with the pools behind them; the sets a frame in flight bound
+    //! live in the graveyard until it is done. A Buffer's own instance set is in the buffer pool, so it goes too.
+    for (Pipeline &pipeline : _customPipelines)
+    {
+        pipeline.textureSets.clear();
+        pipeline.bufferSets.clear();
+    }
+    for (Kernel &kernel : _kernels)
+        kernel.sets.clear();
+    for (Buffer &buffer : _buffers)
+        buffer.instances = VK_NULL_HANDLE;
+    _bury(
+        [pools = std::exchange(*_bufferSets, VkDescriptorPools{_device})]() mutable
+        {
+        });
+    _bury(
+        [pools = std::exchange(*_textureSets, VkDescriptorPools{_device})]() mutable
+        {
+        });
+}
+
+void VulkanBackend::destroy(VertexBufferHandle handle)
+{
+    AllocatedBuffer memory = _vertexBuffers[handle];
+    _vertexBuffers.remove(handle);
+    _bury(
+        [this, memory]() mutable
+        {
+            _memory->destroyBuffer(memory);
+        });
+}
+
+void VulkanBackend::destroy(IndexBufferHandle handle)
+{
+    AllocatedBuffer memory = _indexBuffers[handle].memory;
+    _indexBuffers.remove(handle);
+    _bury(
+        [this, memory]() mutable
+        {
+            _memory->destroyBuffer(memory);
+        });
+}
+
+void VulkanBackend::destroy(TextureHandle handle)
+{
+    _retireBindingSets();
+    _bury(
+        [this, entry = _textures->take(handle)]() mutable
+        {
+            _textures->free(entry);
+        });
+}
+
+void VulkanBackend::destroy(RenderTargetHandle handle)
+{
+    Target target = _targets[handle];
+    _targets.remove(handle);
+    _bury(
+        [this, target]() mutable
+        {
+            vkDestroyImageView(_device, target.depthView, nullptr);
+            _memory->destroyImage(target.depth);
+        });
+}
+
+void VulkanBackend::destroy(MaterialHandle)
+{
+    //! Its slot keeps the old values until a new material takes it, which waits for the frames that read them.
+}
+
+void VulkanBackend::destroy(BufferHandle handle)
+{
+    _retireBindingSets();
+    AllocatedBuffer memory = _buffers[handle].memory;
+    _buffers.remove(handle);
+    _bury(
+        [this, memory]() mutable
+        {
+            _memory->destroyBuffer(memory);
+        });
+}
+
+void VulkanBackend::destroy(PipelineHandle handle)
+{
+    _bury(
+        [pipeline = std::move(_customPipelines[handle])]() mutable
+        {
+        });
+    _customPipelines.remove(handle);
+}
+
+void VulkanBackend::destroy(ComputeHandle handle)
+{
+    _bury(
+        [kernel = std::move(_kernels[handle])]() mutable
+        {
+        });
+    _kernels.remove(handle);
 }
 
 bool VulkanBackend::reload(const gpu::EngineShaders &shaders)

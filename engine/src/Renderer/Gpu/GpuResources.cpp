@@ -40,17 +40,21 @@ constexpr const char *kNoShader = " needs shaders for this backend; aura_add_sha
 VertexBufferHandle GpuRenderer::createVertexBuffer(std::vector<gfx::Vertex3D> &&vertices)
 {
     const std::vector<gfx::Vertex3D> owned = std::move(vertices);
-    if (_state == State::Closed || owned.empty() || !_backend->createVertexBuffer(owned))
+    const VertexBufferHandle at = _vertexCounts.next();
+    if (_state == State::Closed || owned.empty() || !at.isValid() || !_backend->createVertexBuffer(at, owned))
         return {};
-    return _vertexCounts.add(static_cast<u32>(owned.size()));
+    _vertexCounts.put(at, static_cast<u32>(owned.size()));
+    return at;
 }
 
 template <typename Index> IndexBufferHandle GpuRenderer::_createIndices(const std::vector<Index> &indices)
 {
-    if (_state == State::Closed || indices.empty() ||
-        !_backend->createIndexBuffer(std::as_bytes(std::span{indices}), sizeof(Index)))
+    const IndexBufferHandle at = _indexCounts.next();
+    if (_state == State::Closed || indices.empty() || !at.isValid() ||
+        !_backend->createIndexBuffer(at, std::as_bytes(std::span{indices}), sizeof(Index)))
         return {};
-    return _indexCounts.add(static_cast<u32>(indices.size()));
+    _indexCounts.put(at, static_cast<u32>(indices.size()));
+    return at;
 }
 
 IndexBufferHandle GpuRenderer::createIndexBuffer(std::vector<u16> &&indices)
@@ -102,22 +106,25 @@ TextureHandle GpuRenderer::createTexture(const TextureDesc &desc, std::span<cons
     TextureDesc made = desc;
     const bool coverage = desc.format == TextureFormat::Coverage8;
     made.mipmaps = desc.mipmaps && !coverage && mipLevelCount(desc.width, desc.height) > 1;
+    const TextureHandle handle = _textures.next();
+    if (!handle.isValid())
+        return {};
     bool created = false;
     if (coverage && !_backend->limits().coverage)
     {
         made.format = TextureFormat::Rgba8Unorm;
-        created = _backend->createTexture(made, expandCoverage(texels, pixels));
+        created = _backend->createTexture(handle, made, expandCoverage(texels, pixels));
     }
     else
-        created = _backend->createTexture(made, pixels);
+        created = _backend->createTexture(handle, made, pixels);
     if (!created)
         return {};
 
-    const TextureHandle handle = _textures.add({.size = {desc.width, desc.height},
-                                                .format = desc.format,
-                                                .updatable = !made.mipmaps && desc.format != TextureFormat::Rgba16Float});
-    if (handle.value() == _backend->limits().textures + 1)
-        INK_WARN << "createTexture: " << handle.value() << " textures, and the engine's shaders see the first "
+    _textures.put(handle, {.size = {desc.width, desc.height},
+                           .format = desc.format,
+                           .updatable = !made.mipmaps && desc.format != TextureFormat::Rgba16Float});
+    if (handle.slot() == _backend->limits().textures + 1)
+        INK_WARN << "createTexture: " << handle.slot() << " textures at once, and the engine's shaders see the first "
                  << _backend->limits().textures << "; from this one on they show white";
     return handle;
 }
@@ -143,7 +150,7 @@ void GpuRenderer::updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 wi
 TextureHandle GpuRenderer::_colour(TextureHandle handle)
 {
     const Texture *texture = _textures.find(handle);
-    if (!texture || handle.value() > _backend->limits().textures)
+    if (!texture || handle.slot() > _backend->limits().textures)
         return _white;
     if (texture->format != TextureFormat::Depth)
         return handle;
@@ -163,33 +170,36 @@ MaterialHandle GpuRenderer::createMaterial(const Material &material)
         return {};
     }
     const MaterialHandle handle = IRenderer::createMaterial(material);
-    if (handle.value() < _backend->limits().materials)
-    {
-        //! A map the engine's shaders cannot sample is bound as white; its flag goes too, or the shader would read
-        //! white as a normal or a roughness of 1.
-        gfx::MaterialUniforms uniforms = materialUniforms(material);
-        const std::array given{material.normalMap, material.metallicRoughness, material.emissiveMap};
-        constexpr std::array kFlags{gfx::MaterialUniforms::kNormalMap, gfx::MaterialUniforms::kMetallicRoughnessMap,
-                                    gfx::MaterialUniforms::kEmissiveMap};
-        std::array<TextureHandle, 3> maps{};
-        for (usize i = 0; i < maps.size(); ++i)
-        {
-            maps[i] = _colour(given[i]);
-            if (maps[i] != given[i])
-                uniforms.maps &= ~kFlags[i];
-        }
-        _backend->createMaterial(uniforms, maps);
-    }
-    else
-        INK_WARN << "createMaterial: material " << handle.value() << " is past the " << _backend->limits().materials
-                 << " this device keeps; it draws with the default one's factors";
+    if (handle.slot() < _backend->limits().materials)
+        _writeMaterial(handle, material);
+    else if (handle.isValid())
+        INK_WARN << "createMaterial: material " << handle.slot() << " is past the " << _backend->limits().materials
+                 << " this device keeps at once; it draws with the default one's factors";
     return handle;
+}
+
+void GpuRenderer::_writeMaterial(MaterialHandle handle, const Material &material)
+{
+    //! A map the engine's shaders cannot sample is bound as white; its flag goes too, or the shader would read white as
+    //! a normal or a roughness of 1.
+    gfx::MaterialUniforms uniforms = materialUniforms(material);
+    const std::array given{material.normalMap, material.metallicRoughness, material.emissiveMap};
+    constexpr std::array kFlags{gfx::MaterialUniforms::kNormalMap, gfx::MaterialUniforms::kMetallicRoughnessMap,
+                                gfx::MaterialUniforms::kEmissiveMap};
+    std::array<TextureHandle, 3> maps{};
+    for (usize i = 0; i < maps.size(); ++i)
+    {
+        maps[i] = _colour(given[i]);
+        if (maps[i] != given[i])
+            uniforms.maps &= ~kFlags[i];
+    }
+    _backend->createMaterial(handle, uniforms, maps);
 }
 
 u32 GpuRenderer::_materialIndex(MaterialHandle handle) const noexcept
 {
-    //! Handles count from 1 and the default material is the backend's first, so the two line up.
-    return getMaterial(handle) && handle.value() < _backend->limits().materials ? handle.value() : 0;
+    //! Slots count from 1 and the default material is the backend's slot 0, so the two line up.
+    return getMaterial(handle) && handle.slot() < _backend->limits().materials ? handle.slot() : 0;
 }
 
 // Render targets
@@ -204,10 +214,12 @@ RenderTargetHandle GpuRenderer::createRenderTarget(const RenderTargetDesc &desc)
         return {};
     }
     const TextureHandle picture = _textures.next();
-    if (!_backend->buildTarget(_targets.next(), picture, desc))
+    const RenderTargetHandle handle = _targets.next();
+    if (!picture.isValid() || !handle.isValid() || !_backend->buildTarget(handle, picture, desc))
         return {};
-    _textures.add({.size = {desc.width, desc.height}, .format = desc.format});
-    return _targets.add({desc, picture});
+    _textures.put(picture, {.size = {desc.width, desc.height}, .format = desc.format, .target = true});
+    _targets.put(handle, {desc, picture});
+    return handle;
 }
 
 bool GpuRenderer::resizeRenderTarget(RenderTargetHandle handle, u32 width, u32 height)
@@ -281,9 +293,12 @@ BufferHandle GpuRenderer::createBuffer(usize bytes, std::span<const std::byte> i
                   << _backend->limits().bufferSize;
         return {};
     }
-    if (_state == State::Closed || bytes == 0 || initial.size() > bytes || !_backend->createBuffer(bytes, initial))
+    const BufferHandle at = _buffers.next();
+    if (_state == State::Closed || bytes == 0 || initial.size() > bytes || !at.isValid() ||
+        !_backend->createBuffer(at, bytes, initial))
         return {};
-    return _buffers.add(bytes);
+    _buffers.put(at, bytes);
+    return at;
 }
 
 bool GpuRenderer::updateBuffer(BufferHandle handle, usize offset, std::span<const std::byte> bytes)
@@ -344,9 +359,11 @@ PipelineHandle GpuRenderer::createPipeline(const PipelineDesc &desc)
                   << " bytes of constants (a multiple of 16)";
         return {};
     }
-    if (!_backend->createPipeline(desc))
+    const PipelineHandle at = _pipelines.next();
+    if (!at.isValid() || !_backend->createPipeline(at, desc))
         return {};
-    return _pipelines.add({desc.input, desc.textures, desc.depthTextures, desc.buffers, desc.constantBytes});
+    _pipelines.put(at, {desc.input, desc.textures, desc.depthTextures, desc.buffers, desc.constantBytes});
+    return at;
 }
 
 ComputeHandle GpuRenderer::createCompute(const ComputeDesc &desc)
@@ -359,7 +376,124 @@ ComputeHandle GpuRenderer::createCompute(const ComputeDesc &desc)
                                               : kNoShader);
         return {};
     }
-    return _backend->createKernel(desc) ? _kernels.add(desc.buffers) : ComputeHandle{};
+    const ComputeHandle at = _kernels.next();
+    if (!at.isValid() || !_backend->createKernel(at, desc))
+        return {};
+    _kernels.put(at, desc.buffers);
+    return at;
+}
+
+// Destroying
+
+u64 GpuRenderer::_reuseTime() const noexcept
+{
+    //! Freed while frame N is recorded (or after it), a slot may still be read by frame N and those in flight before
+    //! it. beginFrame() for frame N + framesInFlight waits for frame N's slot, so by then none of them can be running.
+    //! The extra frame is margin. Frames after N never see the slot: the handle is stale for them.
+    return _framesBegun + (_state == State::Closed ? 0 : _backend->limits().framesInFlight) + 1;
+}
+
+void GpuRenderer::_forgetTexture(TextureHandle handle)
+{
+    //! The backend's copy of a material holds the texture's slot itself, which a later texture may take: every material
+    //! that names the texture is written again, now with white in its place.
+    _materials.forEach(
+        [&](MaterialHandle material, const Material &value)
+        {
+            if (material.slot() < _backend->limits().materials &&
+                (value.normalMap == handle || value.metallicRoughness == handle || value.emissiveMap == handle))
+                _writeMaterial(material, value);
+        });
+    if (_currentTexture == handle)
+        _currentTexture = {};
+}
+
+bool GpuRenderer::destroyTexture(TextureHandle handle)
+{
+    const Texture *texture = _textures.find(handle);
+    if (!texture || handle == _white || handle == _farDepth)
+        return false;
+    if (texture->target)
+    {
+        INK_ERROR << "destroyTexture: this is a render target's texture; destroyRenderTarget() frees both";
+        return false;
+    }
+    _textures.remove(handle, _reuseTime());
+    _backend->destroy(handle);
+    _forgetTexture(handle);
+    return true;
+}
+
+bool GpuRenderer::destroyRenderTarget(RenderTargetHandle handle)
+{
+    const Target *target = _targets.find(handle);
+    if (!target)
+        return false;
+    if (_state == State::InPass && _passTarget == handle)
+    {
+        INK_ERROR << "destroyRenderTarget: the open pass draws into it; end the pass first";
+        return false;
+    }
+    const TextureHandle picture = target->picture;
+    const u64 reuse = _reuseTime();
+    _targets.remove(handle, reuse);
+    _backend->destroy(handle);
+    _textures.remove(picture, reuse);
+    _backend->destroy(picture);
+    _forgetTexture(picture);
+    return true;
+}
+
+bool GpuRenderer::destroyMaterial(MaterialHandle handle)
+{
+    if (!IRenderer::destroyMaterial(handle))
+        return false;
+    _backend->destroy(handle);
+    return true;
+}
+
+bool GpuRenderer::destroyBuffer(BufferHandle handle)
+{
+    if (!_buffers.remove(handle, _reuseTime()))
+        return false;
+    _backend->destroy(handle);
+    return true;
+}
+
+bool GpuRenderer::destroyPipeline(PipelineHandle handle)
+{
+    if (!_pipelines.remove(handle, _reuseTime()))
+        return false;
+    _backend->destroy(handle);
+    return true;
+}
+
+bool GpuRenderer::destroyCompute(ComputeHandle handle)
+{
+    if (!_kernels.remove(handle, _reuseTime()))
+        return false;
+    _backend->destroy(handle);
+    return true;
+}
+
+bool GpuRenderer::destroyVertexBuffer(VertexBufferHandle handle)
+{
+    if (!_vertexCounts.remove(handle, _reuseTime()))
+        return false;
+    _backend->destroy(handle);
+    if (_currentVertexBuffer == handle)
+        _currentVertexBuffer = {};
+    return true;
+}
+
+bool GpuRenderer::destroyIndexBuffer(IndexBufferHandle handle)
+{
+    if (!_indexCounts.remove(handle, _reuseTime()))
+        return false;
+    _backend->destroy(handle);
+    if (_currentIndexBuffer == handle)
+        _currentIndexBuffer = {};
+    return true;
 }
 
 bool GpuRenderer::reloadShaders(const std::filesystem::path &directory)
