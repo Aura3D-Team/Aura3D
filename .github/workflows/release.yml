@@ -28,7 +28,7 @@ permissions:
 
 env:
   # Same commit as ci.yml's WMA_REF; bump both with cmake/Dependencies.cmake's wma version.
-  WMA_REF: 3d838eb20f62aca5edb0115d6a33a569942fbc22 # 0.12.0
+  WMA_REF: 6492d90d569d6baf7818d43528c7371c07ebdf85 # 1.0.0-rc.1
 
 jobs:
   create-release:
