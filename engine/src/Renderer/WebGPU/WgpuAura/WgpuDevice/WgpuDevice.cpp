@@ -84,6 +84,7 @@ WgpuDevice::WgpuDevice([[maybe_unused]] const NativeWindow &window)
 
     //! Every backend wgpu was built with. Without the connection its OpenGL backend opens a display that has no
     //! windows. https://docs.rs/wgpu/latest/wgpu/struct.InstanceDescriptor.html
+    // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): sType is set below.
     WGPUInstanceExtras extras{};
     extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
     if (window.system == NativeWindow::System::Wayland)

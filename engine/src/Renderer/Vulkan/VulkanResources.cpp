@@ -317,6 +317,7 @@ bool VulkanBackend::createPipeline(PipelineHandle at, const PipelineDesc &desc)
         textures.push_back({i * 2 + 1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, kDrawStages, nullptr});
     }
     std::vector<VkDescriptorSetLayoutBinding> buffers;
+    buffers.reserve(desc.buffers);
     for (u32 i = 0; i < desc.buffers; ++i)
         buffers.push_back({i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, kDrawStages, nullptr});
     pipeline.textureLayout = createSetLayout(_device, textures);
@@ -354,6 +355,7 @@ bool VulkanBackend::createKernel(ComputeHandle at, const ComputeDesc &desc)
     if (!module)
         return false;
     std::vector<VkDescriptorSetLayoutBinding> buffers;
+    buffers.reserve(desc.buffers);
     for (u32 i = 0; i < desc.buffers; ++i)
         buffers.push_back({i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
 

@@ -71,6 +71,7 @@ namespace
         !features.features.shaderSampledImageArrayDynamicIndexing)
         return "descriptor indexing for the bindless texture table";
 
+    // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): a Vulkan output struct starts zeroed.
     VkPhysicalDeviceVulkan12Properties limits{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
     VkPhysicalDeviceProperties2 all{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &limits};
     vkGetPhysicalDeviceProperties2(device, &all);

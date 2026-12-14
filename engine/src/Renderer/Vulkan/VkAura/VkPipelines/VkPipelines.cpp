@@ -105,19 +105,20 @@ PipelineObject createGraphicsPipeline(VkDevice device, VkPipelineCache cache, co
         .depthWriteEnable = tested == VK_TRUE ? has(PipelineState::DepthWrite) : VK_FALSE,
         .depthCompareOp = recipe.draw.passesAtEqualDepth ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS};
 
+    // NOLINTBEGIN(bugprone-signed-bitwise): Vulkan flag bits are C enums.
+    constexpr VkColorComponentFlags kAllChannels =
+        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    // NOLINTEND(bugprone-signed-bitwise)
     //! Straight alpha over what is there. The alpha channel itself is composited "over" too, so a transparent window
     //! or a target drawn over something else keeps its coverage.
-    const VkPipelineColorBlendAttachmentState blend{
-        .blendEnable = has(PipelineState::AlphaBlend),
-        .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
-        .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
-        .colorBlendOp = VK_BLEND_OP_ADD,
-        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
-        .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
-        .alphaBlendOp = VK_BLEND_OP_ADD,
-        // NOLINTNEXTLINE(bugprone-signed-bitwise): Vulkan flag bits are C enums.
-        .colorWriteMask =
-            VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT};
+    const VkPipelineColorBlendAttachmentState blend{.blendEnable = has(PipelineState::AlphaBlend),
+                                                    .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
+                                                    .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                                    .colorBlendOp = VK_BLEND_OP_ADD,
+                                                    .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+                                                    .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                                    .alphaBlendOp = VK_BLEND_OP_ADD,
+                                                    .colorWriteMask = kAllChannels};
     const VkPipelineColorBlendStateCreateInfo blending{.sType =
                                                            VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
                                                        .attachmentCount = formats.colourCount(),

@@ -113,7 +113,8 @@ class RecordingRenderer final : public test::StubRenderer
                 const u32 x = std::min(u32(std::max(0.f, uv.x * texture.width)), texture.width - 1);
                 const u32 y = std::min(u32(std::max(0.f, uv.y * texture.height)), texture.height - 1);
                 const float coverage =
-                    texture.texels[(usize(y) * texture.width + x + 1) * texture.texelBytes - 1] / 255.f * a.color.a;
+                    static_cast<float>(texture.texels[(usize(y) * texture.width + x + 1) * texture.texelBytes - 1]) /
+                    255.f * a.color.a;
                 alpha = coverage + alpha * (1 - coverage);
             }
             start += batch.vertexCount;

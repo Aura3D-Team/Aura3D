@@ -83,8 +83,9 @@ if(AURA_ENABLE_UI AND X11_FOUND AND NOT CMAKE_CROSSCOMPILING AND NOT APPLE)
 endif()
 
 # The GPU backends on a real device, under the API's own validation. Like test_frame_conformance it opens windows, so it
-# runs only against AURA_TEST_DISPLAY (Xvfb) and reports skipped without one.
-if(NOT CMAKE_CROSSCOMPILING AND (AURA_ENABLE_VULKAN OR AURA_ENABLE_WEBGPU))
+# runs only against AURA_TEST_DISPLAY (Xvfb) and reports skipped without one: there is no X server to name on Windows or
+# macOS, where it would only skip.
+if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32 AND NOT APPLE AND (AURA_ENABLE_VULKAN OR AURA_ENABLE_WEBGPU))
     add_executable(test_gpu_backends test_gpu_backends.cpp)
     target_link_libraries(test_gpu_backends PRIVATE Aura3D::Aura3D)
     add_test(NAME test_gpu_backends COMMAND test_gpu_backends)

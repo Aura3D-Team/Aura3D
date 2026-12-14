@@ -69,7 +69,8 @@ RUN git clone --quiet https://github.com/KhronosGroup/glslang /tmp/glslang \
 # naga compiles the WGSL shaders to SPIR-V for the Vulkan backend (cmake/Shaders.cmake, AURA_NAGA_VERSION). Built with a
 # throwaway rustup toolchain, so only the binary stays. https://github.com/gfx-rs/wgpu/tree/trunk/naga-cli
 ENV NAGA_VERSION=31.0.1
-RUN export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo \
+# This image has gcc-15 only, no `cc`, which is the linker cargo looks for.
+RUN export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=${CC} \
     && curl --proto '=https' --tlsv1.2 -fsSL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init -o /tmp/rustup-init \
     && chmod +x /tmp/rustup-init \
     && /tmp/rustup-init -y --profile minimal --no-modify-path \

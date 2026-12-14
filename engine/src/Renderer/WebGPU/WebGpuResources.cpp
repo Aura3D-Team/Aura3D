@@ -247,6 +247,7 @@ bool WebGpuBackend::createPipeline(PipelineHandle at, const PipelineDesc &desc)
         textures.push_back(samplerEntry(i * 2 + 1, kDrawStages, depth));
     }
     std::vector<WGPUBindGroupLayoutEntry> buffers;
+    buffers.reserve(desc.buffers);
     for (u32 i = 0; i < desc.buffers; ++i)
         buffers.push_back(uniformEntry(i, kDrawStages, 0, false));
     pipeline.textureLayout = createBindGroupLayout(*_device, textures);
@@ -286,6 +287,7 @@ bool WebGpuBackend::createKernel(ComputeHandle at, const ComputeDesc &desc)
     if (!module)
         return false;
     std::vector<WGPUBindGroupLayoutEntry> entries;
+    entries.reserve(desc.buffers);
     for (u32 i = 0; i < desc.buffers; ++i)
         entries.push_back(storageEntry(i, WGPUShaderStage_Compute, WGPUBufferBindingType_Storage));
 
