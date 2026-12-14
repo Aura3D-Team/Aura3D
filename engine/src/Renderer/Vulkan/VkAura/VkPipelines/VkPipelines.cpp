@@ -44,9 +44,8 @@ void reportRejected(std::string_view what, VkResult result)
 
 ShaderModuleObject createShaderModule(VkDevice device, std::span<const u32> code)
 {
-    const VkShaderModuleCreateInfo info{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-                                        .codeSize = code.size_bytes(),
-                                        .pCode = code.data()};
+    const VkShaderModuleCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = code.size_bytes(), .pCode = code.data()};
     VkShaderModule module = VK_NULL_HANDLE;
     reportRejected("a shader module", vkCreateShaderModule(device, &info, nullptr, &module));
     return {device, module};
@@ -117,12 +116,12 @@ PipelineObject createGraphicsPipeline(VkDevice device, VkPipelineCache cache, co
         .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
         .alphaBlendOp = VK_BLEND_OP_ADD,
         // NOLINTNEXTLINE(bugprone-signed-bitwise): Vulkan flag bits are C enums.
-        .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
-                          VK_COLOR_COMPONENT_A_BIT};
-    const VkPipelineColorBlendStateCreateInfo blending{
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        .attachmentCount = formats.colourCount(),
-        .pAttachments = &blend};
+        .colorWriteMask =
+            VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT};
+    const VkPipelineColorBlendStateCreateInfo blending{.sType =
+                                                           VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+                                                       .attachmentCount = formats.colourCount(),
+                                                       .pAttachments = &blend};
 
     //! No VkRenderPass: the formats alone say where this pipeline may draw.
     //! https://docs.vulkan.org/spec/latest/chapters/pipelines.html#VkPipelineRenderingCreateInfo
@@ -164,10 +163,10 @@ PipelineObject createComputePipeline(VkDevice device, VkPipelineCache cache, VkP
 VkPipelines::VkPipelines(VkDevice device, VkPipelineCache cache, VkDescriptorSetLayout bindless)
     : _device(device), _cache(cache)
 {
-    const std::array frame{VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, kDrawStages,
-                                                        nullptr},
-                           VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1,
-                                                        VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+    const std::array frame{
+        VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, kDrawStages, nullptr},
+        VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                     nullptr}};
     const VkDescriptorSetLayoutBinding instances{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT,
                                                  nullptr};
     _frameLayout = createSetLayout(device, frame);
@@ -185,8 +184,8 @@ VkPipelines::Modules VkPipelines::_compile(const gpu::EngineShaders &shaders) co
 
 VkPipelines::Set VkPipelines::_build(const Modules &modules, const PassFormats &formats) const
 {
-    const auto build = [&](const char *label, VkShaderModule shader, const gpu::DrawState &state,
-                           const char *vertexEntry = "vs_main")
+    const auto build =
+        [&](const char *label, VkShaderModule shader, const gpu::DrawState &state, const char *vertexEntry = "vs_main")
     {
         PipelineRecipe recipe{.label = label,
                               .layout = _layout.get(),

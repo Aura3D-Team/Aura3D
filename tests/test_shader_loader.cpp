@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -68,7 +69,8 @@ void testShaderFile()
     AURA_CHECK(shader.wgsl.find("fn vs_main") != std::string_view::npos &&
                    shader.wgsl.find("fn fs_main") != std::string_view::npos,
                name + ": the composed source has both stages");
-    AURA_CHECK(shader.wgsl.find("\n// #include \"") == std::string_view::npos, name + ": no include is left unexpanded");
+    AURA_CHECK(shader.wgsl.find("\n// #include \"") == std::string_view::npos,
+               name + ": no include is left unexpanded");
 }
 
 } // namespace

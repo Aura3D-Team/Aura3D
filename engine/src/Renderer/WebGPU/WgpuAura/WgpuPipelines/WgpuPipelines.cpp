@@ -108,9 +108,9 @@ WgpuPipelines::WgpuPipelines(WgpuDevice &device) : _device(device)
     constexpr WGPUShaderStage kVertex = WGPUShaderStage_Vertex;
     constexpr WGPUShaderStage kFragment = WGPUShaderStage_Fragment;
 
-    _layouts.frame =
-        createBindGroupLayout(device, std::array{uniformEntry(0, kVertex | kFragment, sizeof(gpu::CameraUniforms), true),
-                                                 uniformEntry(1, kFragment, sizeof(gfx::LightingUBO), true)});
+    _layouts.frame = createBindGroupLayout(
+        device, std::array{uniformEntry(0, kVertex | kFragment, sizeof(gpu::CameraUniforms), true),
+                           uniformEntry(1, kFragment, sizeof(gfx::LightingUBO), true)});
     _layouts.material = createBindGroupLayout(
         device, std::array{uniformEntry(0, kFragment, sizeof(gfx::MaterialUniforms), false), textureEntry(1, kFragment),
                            samplerEntry(2, kFragment), textureEntry(3, kFragment), samplerEntry(4, kFragment),

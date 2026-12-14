@@ -443,8 +443,8 @@ class IRenderer
     virtual void drawQuads(std::span<const gfx::Quad> quads, TextureHandle texture,
                            gfx::BatchSpace space = gfx::BatchSpace::Screen);
 
-    /// Room for @p count quads, written in place and then passed to drawQuads(), which then skips its copy. Draw it before
-    /// the next allocateQuads(); write it front to back and never read it: it may be write-combined GPU memory.
+    /// Room for @p count quads, written in place and then passed to drawQuads(), which then skips its copy. Draw it
+    /// before the next allocateQuads(); write it front to back and never read it: it may be write-combined GPU memory.
     /// https://docs.vulkan.org/spec/latest/chapters/memory.html#memory-device-hostaccess
     [[nodiscard]] virtual std::span<gfx::Quad> allocateQuads(usize count);
 

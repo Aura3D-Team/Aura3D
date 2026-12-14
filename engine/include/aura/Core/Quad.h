@@ -22,8 +22,9 @@
  *
  * A quad is one instance, read as vertex attributes at instance rate; the vertex shader (batch.wgsl's vs_quad) makes
  * its four corners from the vertex index, so no vertex or index is ever stored for it.
- *   - Instance-rate attributes: https://docs.vulkan.org/spec/latest/chapters/fxvertex.html#fxvertex-input-address-calculation
- *     and https://www.w3.org/TR/webgpu/#enumdef-gpuvertexstepmode
+ *   - Instance-rate attributes:
+ * https://docs.vulkan.org/spec/latest/chapters/fxvertex.html#fxvertex-input-address-calculation and
+ * https://www.w3.org/TR/webgpu/#enumdef-gpuvertexstepmode
  *   - The attribute formats each field is read as: https://www.w3.org/TR/webgpu/#enumdef-gpuvertexformat
  *
  * | Field      | Written by  | Read by the GPU as                        |

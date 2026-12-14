@@ -78,8 +78,8 @@ namespace
     constexpr u32 kOtherBindings = 16;
     if (std::min(limits.maxPerStageDescriptorUpdateAfterBindSampledImages,
                  limits.maxDescriptorSetUpdateAfterBindSampledImages) < kBindlessTextures ||
-        std::min(limits.maxPerStageDescriptorUpdateAfterBindSamplers,
-                 limits.maxDescriptorSetUpdateAfterBindSamplers) < kBindlessSamplers ||
+        std::min(limits.maxPerStageDescriptorUpdateAfterBindSamplers, limits.maxDescriptorSetUpdateAfterBindSamplers) <
+            kBindlessSamplers ||
         limits.maxPerStageUpdateAfterBindResources < kBindlessTextures + kBindlessSamplers + kOtherBindings)
         return "room for the bindless texture table";
     return {};

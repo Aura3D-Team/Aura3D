@@ -77,8 +77,8 @@ void expandQuads(std::span<const Quad> quads, std::vector<BatchVertex> &vertices
         const glm::vec2 uvMax{unpackUv(quad.uv[2]), unpackUv(quad.uv[3])};
         const glm::vec2 end = quad.position + glm::unpackHalf2x16(quad.size);
 
-        //! drawBatch()'s list, where vs_quad draws a strip: the other diagonal, but an axis-aligned rectangle covers the
-        //! same pixels either way, as the rasterization rules give an edge's samples to exactly one triangle.
+        //! drawBatch()'s list, where vs_quad draws a strip: the other diagonal, but an axis-aligned rectangle covers
+        //! the same pixels either way, as the rasterization rules give an edge's samples to exactly one triangle.
         //! https://docs.vulkan.org/spec/latest/chapters/primsrast.html#primsrast-polygons-basic
         BatchVertex *corner = &vertices[i * 4];
         corner[0] = {{quad.position, 0.0f}, uvMin, color};

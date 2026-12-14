@@ -328,7 +328,11 @@ void GpuRenderer::dispatch(ComputeHandle kernel, std::span<const BufferHandle> b
     if (_state != State::Recording || !count || buffers.size() < *count || constants.size() > kComputeConstantBytes)
         return;
     buffers = buffers.first(*count);
-    if (!std::ranges::all_of(buffers, [&](BufferHandle buffer) { return _buffers.find(buffer) != nullptr; }))
+    if (!std::ranges::all_of(buffers,
+                             [&](BufferHandle buffer)
+                             {
+                                 return _buffers.find(buffer) != nullptr;
+                             }))
         return;
     if (const Slice block = _constants(constants, kComputeConstantBytes))
         _backend->dispatch({kernel, buffers, block, groups});

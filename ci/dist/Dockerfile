@@ -66,6 +66,16 @@ RUN git clone --quiet https://github.com/KhronosGroup/glslang /tmp/glslang \
     && cmake --build /tmp/glslang/build --parallel && cmake --install /tmp/glslang/build \
     && rm -rf /tmp/glslang
 
+# naga compiles the WGSL shaders to SPIR-V for the Vulkan backend (cmake/Shaders.cmake, AURA_NAGA_VERSION). Built with a
+# throwaway rustup toolchain, so only the binary stays. https://github.com/gfx-rs/wgpu/tree/trunk/naga-cli
+ENV NAGA_VERSION=31.0.1
+RUN export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo \
+    && curl --proto '=https' --tlsv1.2 -fsSL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init -o /tmp/rustup-init \
+    && chmod +x /tmp/rustup-init \
+    && /tmp/rustup-init -y --profile minimal --no-modify-path \
+    && /tmp/cargo/bin/cargo install naga-cli --version ${NAGA_VERSION} --locked --root ${LOCAL_PREFIX} \
+    && rm -rf /tmp/rustup-init /tmp/rustup /tmp/cargo ${LOCAL_PREFIX}/.crates.toml ${LOCAL_PREFIX}/.crates2.json
+
 RUN git clone --quiet https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator /tmp/vma \
     && git -C /tmp/vma checkout --quiet 3aa921224c154a0d2c43912bc88e1c42ce1f7607 \
     && install -m 644 /tmp/vma/include/vk_mem_alloc.h /usr/local/include/vk_mem_alloc.h \

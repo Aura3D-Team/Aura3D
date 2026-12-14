@@ -76,8 +76,8 @@ struct DrawState
     //! https://docs.vulkan.org/spec/latest/chapters/drawing.html#drawing-triangle-strips
     bool strip = false;
 };
-inline constexpr DrawState kSceneState{
-    VertexLayout::Mesh, PipelineState::DepthTest | PipelineState::DepthWrite | PipelineState::CullBackFaces};
+inline constexpr DrawState kSceneState{VertexLayout::Mesh, PipelineState::DepthTest | PipelineState::DepthWrite |
+                                                               PipelineState::CullBackFaces};
 //! Screen batches all sit on the near plane, hence at equal depth; blended texels must hide nothing drawn later.
 inline constexpr DrawState kBatchState{VertexLayout::Batch, PipelineState::DepthTest | PipelineState::AlphaBlend, true};
 //! The batch's state, drawn as one strip per gfx::Quad.

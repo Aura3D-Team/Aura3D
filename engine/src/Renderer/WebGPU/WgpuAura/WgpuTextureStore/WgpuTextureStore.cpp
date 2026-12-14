@@ -251,8 +251,8 @@ void WgpuTextureStore::_generateMips(WGPUTexture texture, WGPUTextureFormat form
     for (u32 index = 1; index < levels; ++index)
     {
         Ref<WGPUTextureView> destination = level(index);
-        const Ref<WGPUBindGroup> group = createBindGroup(
-            _device, layout.get(), std::array{boundTexture(0, source.get()), boundSampler(1, linear)});
+        const Ref<WGPUBindGroup> group =
+            createBindGroup(_device, layout.get(), std::array{boundTexture(0, source.get()), boundSampler(1, linear)});
 
         WGPURenderPassColorAttachment colour = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         colour.view = destination.get();

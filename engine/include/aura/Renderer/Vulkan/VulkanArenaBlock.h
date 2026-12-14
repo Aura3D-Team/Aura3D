@@ -15,8 +15,8 @@ namespace aura3d
 namespace vk
 {
 
-/// A mapped buffer, and the descriptor sets that show it. Both go with the block: the arena drops one only after the GPU
-/// is done with its frame.
+/// A mapped buffer, and the descriptor sets that show it. Both go with the block: the arena drops one only after the
+/// GPU is done with its frame.
 struct VulkanBackend::Block final : gpu::ArenaBlock
 {
     Block(VulkanMemoryManager &owner, VkDevice device, const AllocatedBuffer &buffer, usize size)

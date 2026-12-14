@@ -96,7 +96,8 @@ TextureHandle GpuRenderer::createTexture(const TextureDesc &desc, std::span<cons
     if (!_validSize("createTexture", desc.width, desc.height))
         return {};
     const usize texels = static_cast<usize>(desc.width) * desc.height;
-    if (desc.format == TextureFormat::Depth || (!pixels.empty() && pixels.size() != texels * bytesPerTexel(desc.format)))
+    if (desc.format == TextureFormat::Depth ||
+        (!pixels.empty() && pixels.size() != texels * bytesPerTexel(desc.format)))
     {
         INK_ERROR << "createTexture: takes width * height texels of a colour format; createRenderTarget() makes depth "
                      "maps";

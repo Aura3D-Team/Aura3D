@@ -152,6 +152,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Set up naga
+        uses: ./.github/actions/setup-naga
+
       - name: Configure
         # Mirrors ci.yml's android-build job -- see its Configure step for why
         # CMAKE_PREFIX_PATH/CMAKE_FIND_ROOT_PATH_MODE_PACKAGE are set this way.
@@ -451,6 +454,11 @@ jobs:
 
       - name: Setup Ninja
         uses: seanmiddleditch/gha-setup-ninja@v4
+
+      - name: Point cargo at MSVC's linker
+        # cmake builds naga with cargo, whose rustc runs the first link.exe on PATH: bash puts Git's (a coreutils
+        # command) ahead of MSVC's. https://doc.rust-lang.org/cargo/reference/config.html#targettriplelinker
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$(cygpath -m "$VCToolsInstallDir")/bin/Hostx64/x64/link.exe" >> "$GITHUB_ENV"
 
       - name: Install dependencies (vcpkg)
         # windows-latest ships vcpkg preinstalled at $VCPKG_INSTALLATION_ROOT.

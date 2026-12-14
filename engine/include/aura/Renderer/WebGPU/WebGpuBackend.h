@@ -237,7 +237,7 @@ class WebGpuBackend final : public gpu::IGpuBackend
         WGPUBindGroup group = nullptr;
     } _lastMaterial;
     std::unordered_map<u32, Ref<WGPUBindGroup>> _textureGroups;
-    Ref<WGPUBindGroupLayout> _constantLayout; //!< Group 2 of a pipeline of your own, and
+    Ref<WGPUBindGroupLayout> _constantLayout;       //!< Group 2 of a pipeline of your own, and
     Ref<WGPUBindGroupLayout> _kernelConstantLayout; //!< group 1 of a kernel.
 
     Ref<WGPUCommandEncoder> _encoder;

@@ -69,7 +69,8 @@ WGPUBindGroupEntry boundSampler(u32 binding, WGPUSampler sampler)
     return entry;
 }
 
-Ref<WGPUBindGroupLayout> createBindGroupLayout(const WgpuDevice &device, std::span<const WGPUBindGroupLayoutEntry> entries)
+Ref<WGPUBindGroupLayout> createBindGroupLayout(const WgpuDevice &device,
+                                               std::span<const WGPUBindGroupLayoutEntry> entries)
 {
     WGPUBindGroupLayoutDescriptor descriptor = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     descriptor.entries = entries.data();

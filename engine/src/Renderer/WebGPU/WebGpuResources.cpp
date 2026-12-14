@@ -23,10 +23,10 @@ constexpr WGPUShaderStage kDrawStages = WGPUShaderStage_Vertex | WGPUShaderStage
 std::unique_ptr<gpu::ArenaBlock> WebGpuBackend::_createBlock(usize bytes) const
 {
     auto block = std::make_unique<Block>();
-    block->buffer = _device->createBuffer("Aura3D frame", bytes,
-                                          WGPUBufferUsage_Uniform | WGPUBufferUsage_Storage | WGPUBufferUsage_Vertex |
-                                              WGPUBufferUsage_Index | WGPUBufferUsage_CopySrc |
-                                              WGPUBufferUsage_CopyDst);
+    block->buffer =
+        _device->createBuffer("Aura3D frame", bytes,
+                              WGPUBufferUsage_Uniform | WGPUBufferUsage_Storage | WGPUBufferUsage_Vertex |
+                                  WGPUBufferUsage_Index | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     if (!block->buffer)
         return nullptr;
     block->copy.resize(bytes);
@@ -36,9 +36,9 @@ std::unique_ptr<gpu::ArenaBlock> WebGpuBackend::_createBlock(usize bytes) const
 
 bool WebGpuBackend::createVertexBuffer(VertexBufferHandle at, std::span<const gfx::Vertex3D> vertices)
 {
-    Ref<WGPUBuffer> buffer = _device->createBuffer("Aura3D vertices", vertices.size_bytes(),
-                                                   WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst,
-                                                   std::as_bytes(vertices));
+    Ref<WGPUBuffer> buffer =
+        _device->createBuffer("Aura3D vertices", vertices.size_bytes(),
+                              WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst, std::as_bytes(vertices));
     if (!buffer)
         return false;
     _vertexBuffers.put(at, std::move(buffer));
@@ -47,8 +47,7 @@ bool WebGpuBackend::createVertexBuffer(VertexBufferHandle at, std::span<const gf
 
 bool WebGpuBackend::createIndexBuffer(IndexBufferHandle at, std::span<const std::byte> indices, u32 indexBytes)
 {
-    Ref<WGPUBuffer> buffer =
-        _device->createBuffer("Aura3D indices", indices.size(), WGPUBufferUsage_Index, indices);
+    Ref<WGPUBuffer> buffer = _device->createBuffer("Aura3D indices", indices.size(), WGPUBufferUsage_Index, indices);
     if (!buffer)
         return false;
     _indexBuffers.put(at, {std::move(buffer), indexBytes == 2 ? WGPUIndexFormat_Uint16 : WGPUIndexFormat_Uint32});

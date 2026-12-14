@@ -419,8 +419,8 @@ int main(int argc, char **argv)
         }
         if (argc > 2 && std::string_view(argv[2]) == "pipeline")
         {
-            //! tests/shaders/*.wgsl: your own shaders through createPipeline(). Constants, a texture and a uniform buffer
-            //! land in separate channels; a clockwise triangle is culled; a render target is read back by a
+            //! tests/shaders/*.wgsl: your own shaders through createPipeline(). Constants, a texture and a uniform
+            //! buffer land in separate channels; a clockwise triangle is culled; a render target is read back by a
             //! vertex-less pass; and a depth target is sampled like a shadow map.
             if (!INK_FLAG_CHECK(renderer.caps(), RendererCaps::CustomPipelines))
             {
@@ -439,18 +439,16 @@ int main(int argc, char **argv)
                 glm::vec4 tint;
             };
             constexpr PipelineState kSolid = PipelineState::DepthTest | PipelineState::DepthWrite;
-            const PipelineHandle lit = make(test_shaders::pipeline,
-                                            {.state = kSolid, .textures = 1, .buffers = 1, .constantBytes = 80});
-            const PipelineHandle culling = make(test_shaders::pipeline,
+            const PipelineHandle lit =
+                make(test_shaders::pipeline, {.state = kSolid, .textures = 1, .buffers = 1, .constantBytes = 80});
+            const PipelineHandle culling = make(
+                test_shaders::pipeline,
                 {.state = kSolid | PipelineState::CullBackFaces, .textures = 1, .buffers = 1, .constantBytes = 80});
-            const PipelineHandle depthOnly =
-                make(test_shaders::depth, {.state = kSolid, .constantBytes = 80});
+            const PipelineHandle depthOnly = make(test_shaders::depth, {.state = kSolid, .constantBytes = 80});
             const PipelineHandle shade =
-                make(test_shaders::shade,
-                     {.state = kSolid, .textures = 1, .depthTextures = 1, .constantBytes = 80});
+                make(test_shaders::shade, {.state = kSolid, .textures = 1, .depthTextures = 1, .constantBytes = 80});
             const PipelineHandle invert =
-                make(test_shaders::invert,
-                     {.state = PipelineState::None, .input = VertexInput::None, .textures = 1});
+                make(test_shaders::invert, {.state = PipelineState::None, .input = VertexInput::None, .textures = 1});
             if (!isValidHandle(lit) || !isValidHandle(culling) || !isValidHandle(depthOnly) || !isValidHandle(shade) ||
                 !isValidHandle(invert))
             {
@@ -662,8 +660,8 @@ int main(int argc, char **argv)
                     isValidHandle(many) && isValidHandle(target) ? read(target) : std::vector<u8>{};
                 manyOk = !sums.empty() && near(at(sums, 32, 32, 0), 55, 2) && near(at(sums, 32, 32, 1), 107, 2);
             }
-            const bool refusedOk = !isValidHandle(
-                make(test_shaders::pipeline, {.state = kSolid, .textures = limits.textures + 1}));
+            const bool refusedOk =
+                !isValidHandle(make(test_shaders::pipeline, {.state = kSolid, .textures = limits.textures + 1}));
             const bool ok = gradientOk && cullOk && shadowOk && invertOk && builtinOk && manyOk && refusedOk;
             std::printf("PIPELINE backend=%s gradient=%s cull=%s depth=%s vertexless=%s builtin_depth=%s many=%s "
                         "refused=%s limits=%u,%u,%u,%zu %s\n",

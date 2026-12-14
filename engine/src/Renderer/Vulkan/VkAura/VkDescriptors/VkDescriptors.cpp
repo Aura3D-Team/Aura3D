@@ -157,10 +157,10 @@ VkBindlessTable::VkBindlessTable(VulkanMemoryManager &memory, VkDevice device) :
     _pool = createPool(device, 1, sizes, VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT);
     VK_RESULT_CHECK(allocateSet(device, _pool.get(), _layout.get(), _set));
 
-    _materials = _memory.createBuffer(
-        sizeof(gfx::MaterialUniforms) * kMaterials, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_SHARING_MODE_EXCLUSIVE,
-        VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
-        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    _materials =
+        _memory.createBuffer(sizeof(gfx::MaterialUniforms) * kMaterials, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                             VK_SHARING_MODE_EXCLUSIVE, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+                             VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
     VkDescriptorWriter(_set)
         .buffer(kMaterialBinding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, _materials.buffer)
         .write(device);
@@ -181,8 +181,9 @@ u32 VkBindlessTable::addSampler(VkSampler sampler)
 {
     if (_samplerCount == kBindlessSamplers)
     {
-        INK_WARN << "VkBindlessTable: more than " << kBindlessSamplers
-                 << " different SamplerDescs; a texture with this one is sampled with the first in the engine's shaders";
+        INK_WARN
+            << "VkBindlessTable: more than " << kBindlessSamplers
+            << " different SamplerDescs; a texture with this one is sampled with the first in the engine's shaders";
         return 0;
     }
     VkDescriptorWriter(_set).sampler(kSamplerBinding, sampler, _samplerCount).write(_device);

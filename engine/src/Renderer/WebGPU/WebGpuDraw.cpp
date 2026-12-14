@@ -206,8 +206,7 @@ bool WebGpuBackend::_bindBatch(WGPURenderPipeline pipeline, const glm::mat4 &tra
 
 void WebGpuBackend::drawBatch(const gpu::BatchDraw &draw)
 {
-    if (!_passPipelines ||
-        !_bindBatch(_passPipelines->batch.get(), draw.transform, draw.texture, *draw.vertices.block))
+    if (!_passPipelines || !_bindBatch(_passPipelines->batch.get(), draw.transform, draw.texture, *draw.vertices.block))
         return;
     _pass.setIndices(static_cast<const Block *>(draw.indices.block)->buffer.get(), WGPUIndexFormat_Uint32);
     wgpuRenderPassEncoderDrawIndexed(_pass.get(), draw.count, 1, draw.indices.offset / static_cast<u32>(sizeof(u32)),

@@ -32,7 +32,7 @@ class VkTextureStore
     struct Entry
     {
         AllocatedImage image{};
-        VkImageView view = VK_NULL_HANDLE; //!< Every level.
+        VkImageView view = VK_NULL_HANDLE;  //!< Every level.
         VkSampler sampler = VK_NULL_HANDLE; //!< Shared: see _samplerFor().
         u32 reference = 0;                  //!< How bindless.wgsl finds both.
         glm::uvec2 size{0};

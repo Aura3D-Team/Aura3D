@@ -47,6 +47,9 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 ci/check-cpp.py format --base "$BASE_SHA"
 
+      - name: Set up naga
+        uses: ./.github/actions/setup-naga
+
       - name: Build required Ink
         id: ink
         uses: ./.github/actions/setup-ink
@@ -109,6 +112,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up naga
+        uses: ./.github/actions/setup-naga
+
       - name: Build required Ink
         id: ink
         uses: ./.github/actions/setup-ink
@@ -157,6 +163,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set up naga
+        uses: ./.github/actions/setup-naga
 
       - name: Build required Ink
         id: ink
@@ -279,6 +288,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set up naga
+        uses: ./.github/actions/setup-naga
 
       - name: Build required Ink
         id: ink
@@ -448,6 +460,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set up naga
+        uses: ./.github/actions/setup-naga
 
       - name: Build required Ink
         id: ink
@@ -733,6 +748,11 @@ jobs:
 
       - name: Setup Ninja
         uses: seanmiddleditch/gha-setup-ninja@v4
+
+      - name: Point cargo at MSVC's linker
+        # cmake builds naga with cargo, whose rustc runs the first link.exe on PATH: bash puts Git's (a coreutils
+        # command) ahead of MSVC's. https://doc.rust-lang.org/cargo/reference/config.html#targettriplelinker
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$(cygpath -m "$VCToolsInstallDir")/bin/Hostx64/x64/link.exe" >> "$GITHUB_ENV"
 
       - name: Install dependencies (vcpkg)
         # windows-latest ships vcpkg preinstalled at $VCPKG_INSTALLATION_ROOT.

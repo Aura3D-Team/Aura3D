@@ -56,21 +56,21 @@ void VulkanBackend::open(wma::IWindowManager &window, AuraSettings &settings, co
                 : _deviceManager->mixedPassContents() ? PassContents::Mixed
                                                       : PassContents::Secondary;
     _openResources(settings);
-    _windowFormats = {.depth = kDepthFormat,
-                      .samples = resolveSampleCount(settings.get(setting::rendererMsaa),
-                                                    _deviceManager->getMaxUsableSampleCount())};
+    _windowFormats = {
+        .depth = kDepthFormat,
+        .samples = resolveSampleCount(settings.get(setting::rendererMsaa), _deviceManager->getMaxUsableSampleCount())};
     _createSwapchain();
 }
 
 void VulkanBackend::_openDevice(AuraSettings &settings)
 {
-    _instance = std::make_unique<VkInstanceManager>(
-        VkInstanceData{.appName = "Aura3D",
-                       .engineName = "Aura3DEngine",
-                       .appVersion = {1, 0, 0},
-                       .vkInstanceExtensions = _window->getVulkanExtensions(),
-                       .vkValidationLayers = {"VK_LAYER_KHRONOS_validation"}},
-        settings.get(setting::vulkanValidation));
+    _instance =
+        std::make_unique<VkInstanceManager>(VkInstanceData{.appName = "Aura3D",
+                                                           .engineName = "Aura3DEngine",
+                                                           .appVersion = {1, 0, 0},
+                                                           .vkInstanceExtensions = _window->getVulkanExtensions(),
+                                                           .vkValidationLayers = {"VK_LAYER_KHRONOS_validation"}},
+                                            settings.get(setting::vulkanValidation));
     //! Before the device, which is chosen for being able to show it.
     _createSurface();
     _deviceManager = std::make_unique<VkDeviceManager>(

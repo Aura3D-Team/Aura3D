@@ -161,9 +161,8 @@ bool VkTextureStore::createAttachment(TextureHandle handle, glm::uvec2 size, Tex
 {
     const bool depth = format == TextureFormat::Depth;
     // NOLINTBEGIN(bugprone-signed-bitwise): Vulkan flag bits are C enums.
-    const VkImageUsageFlags usage =
-        depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
-              : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    const VkImageUsageFlags usage = depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                          : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     // NOLINTEND(bugprone-signed-bitwise)
     return _make(handle,
                  {.width = size.x,
@@ -196,8 +195,7 @@ bool VkTextureStore::_make(TextureHandle handle, const TextureDesc &desc, VkImag
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     try
     {
-        entry.image =
-            _memory.createImage2D(format, {desc.width, desc.height}, VK_SAMPLE_COUNT_1_BIT, usage, levels);
+        entry.image = _memory.createImage2D(format, {desc.width, desc.height}, VK_SAMPLE_COUNT_1_BIT, usage, levels);
         entry.view = createImageView(_device, entry.image.image, format, aspect, levels,
                                      desc.format == TextureFormat::Coverage8 ? kCoverageSwizzle : VkComponentMapping{});
         const Sampler &sampler = _samplerFor(desc.sampler);
@@ -217,11 +215,9 @@ bool VkTextureStore::_make(TextureHandle handle, const TextureDesc &desc, VkImag
     }
 
     const VkImage image = entry.image.image;
-    recordTransition(cmd, {.image = image,
-                           .from = ImageUse::None,
-                           .to = ImageUse::TransferDst,
-                           .aspect = aspect,
-                           .mipLevels = levels});
+    recordTransition(
+        cmd,
+        {.image = image, .from = ImageUse::None, .to = ImageUse::TransferDst, .aspect = aspect, .mipLevels = levels});
     if (pixels.empty())
         recordClear(cmd, image, aspect);
     else
@@ -232,8 +228,8 @@ bool VkTextureStore::_make(TextureHandle handle, const TextureDesc &desc, VkImag
     if (levels > 1)
         recordMipChain(cmd, image, entry.size, levels);
     else
-        recordTransition(
-            cmd, {.image = image, .from = ImageUse::TransferDst, .to = ImageUse::Sampled, .aspect = aspect});
+        recordTransition(cmd,
+                         {.image = image, .from = ImageUse::TransferDst, .to = ImageUse::Sampled, .aspect = aspect});
 
     _table.setTexture(handle.slot() - 1, entry.view);
     if (Entry *existing = _entries.find(handle))

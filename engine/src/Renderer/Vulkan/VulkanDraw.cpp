@@ -34,9 +34,7 @@ VkDescriptorSet VulkanBackend::_blockSet(gpu::ArenaBlock &arenaBlock, BlockUse u
     const auto dynamic = [&](VkDescriptorSetLayout layout, VkDeviceSize range)
     {
         set = block.pools.allocate(layout, 1);
-        VkDescriptorWriter(set)
-            .buffer(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, buffer, range)
-            .write(_device);
+        VkDescriptorWriter(set).buffer(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, buffer, range).write(_device);
     };
     switch (use)
     {
@@ -167,8 +165,8 @@ void VulkanBackend::_recordSceneThreaded(const SceneSets &sets, std::span<const 
     }
     catch (...)
     {
-        //! A chunk that was never ended cannot be replayed, so all of them are dropped; the rest of the pass still needs
-        //! somewhere to record.
+        //! A chunk that was never ended cannot be replayed, so all of them are dropped; the rest of the pass still
+        //! needs somewhere to record.
         _secondaries.resize(first);
         _openSecondary();
         throw;
@@ -269,9 +267,9 @@ void VulkanBackend::drawPipeline(const gpu::PipelineCall &call)
     if (!call.textures.empty())
         _recorder.setGroup(0, _customTextures(pipeline, call.textures));
     if (!call.buffers.empty())
-        _recorder.setGroup(1, _bufferSet(pipeline.bufferSets, pipeline.bufferLayout.get(),
-                                         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, call.buffers,
-                                         _limits.pipeline.bufferBytes));
+        _recorder.setGroup(1,
+                           _bufferSet(pipeline.bufferSets, pipeline.bufferLayout.get(),
+                                      VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, call.buffers, _limits.pipeline.bufferBytes));
     _recorder.setGroup(2, _blockSet(*call.constants.block, BlockUse::Constants), {call.constants.offset});
     const IndexBuffer *indices = _indexBuffers.find(call.indices);
     if (!indices)
@@ -295,12 +293,11 @@ void VulkanBackend::dispatch(const gpu::KernelCall &call)
                           _blockSet(*call.constants.block, BlockUse::KernelConstants)};
     const VkCommandBuffer cmd = _frames[_slot].commands;
     //! After earlier writers (copies, kernels) and readers (draws of the previous use) of the same buffers.
-    recordMemoryBarrier(cmd,
-                        {kBufferUses.stages, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT},
-                        kKernel);
+    recordMemoryBarrier(
+        cmd, {kBufferUses.stages, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT}, kKernel);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.pipeline.get());
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.layout.get(), 0,
-                            static_cast<u32>(sets.size()), sets.data(), 1, &call.constants.offset);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.layout.get(), 0, static_cast<u32>(sets.size()),
+                            sets.data(), 1, &call.constants.offset);
     vkCmdDispatch(cmd, call.groups.x, call.groups.y, call.groups.z);
     recordMemoryBarrier(cmd, {kKernel.stages, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT}, kBufferUses);
 }
