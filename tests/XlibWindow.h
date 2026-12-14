@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include "aura/Core/AuraCore.h"
@@ -44,6 +45,8 @@ class Window
     void move(i32 x, i32 y) const;
     //! Sends what was asked and waits until the server has handled it.
     void sync() const;
+    //! The title the window manager shows (WM_NAME); empty when there is none.
+    [[nodiscard]] std::string title() const;
 
   private:
     void *_display;

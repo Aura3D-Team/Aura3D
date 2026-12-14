@@ -15,7 +15,8 @@ build() {
     local source=$1
     shift
     # --fresh: the build directory may be left over from another image, with its cached tool paths.
-    (cd "$source" && cmake --preset linux-dist --fresh "$@" && cmake --build build/linux/dist --parallel \
+    # A count for --parallel: without one, Make starts every job at once and runs the runner out of memory.
+    (cd "$source" && cmake --preset linux-dist --fresh "$@" && cmake --build build/linux/dist --parallel "$(nproc)" \
         && cmake --install build/linux/dist)
 }
 

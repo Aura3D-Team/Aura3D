@@ -24,6 +24,13 @@ run: Windows, macOS, iOS, Android, WebAssembly.
 - `Handle::slot()` and `Handle::generation()`, and `HandleTable`, the generational store behind every renderer resource. A destroyed resource's handle names nothing afterwards, even once another resource takes its slot.
 - `IRenderer::deviceLost()`: the GPU is gone for good and frames have stopped, on every backend.
 - `IRenderer::settings()`: the settings `initialize()` was given.
+- Settings changed at run time take effect where they can: `audio.volume`, `renderer.gpu_timing`, `window.title` and
+  `logging.level` are applied as soon as `set()`, `reload()` or `clearRuntime()` changes them, and a `UIView` given no
+  title follows `window.title`. A change nothing applies is logged as waiting for the next start (docs/02).
+  `test_runtime_settings` covers it.
+- `SettingsStore::watch(key, handler)` and `bind(key, handler)`: a handler for one setting, called with its typed value
+  on every change, and by `bind()` once more at once, so a subsystem applies a setting in one place at startup and
+  after. They return a `SettingsWatch`, which ends the watch when destroyed, and work on a const store.
 - `AURA_VERSION_PRERELEASE`, and `AURA_VERSION_STRING` with the pre-release part (`"1.0.0-rc.1"`).
 - docs/18-stability-and-support.md: what the version number promises, the public API, deprecation, and the platforms and GPUs supported.
 - `AURA_BUILD_FUZZERS` and `tests/fuzz`: fuzz targets for the glTF, image, OBJ and audio loaders, libFuzzer binaries with Clang and a seed-and-mutation driver otherwise. The `linux-asan` preset builds and runs them.
@@ -32,6 +39,8 @@ run: Windows, macOS, iOS, Android, WebAssembly.
 
 ### Changed
 
+- **Breaking:** `SettingsStore::subscribe()` returns a `SettingsWatch` instead of an id, and `unsubscribe()` is gone:
+  let the watch go, or call `reset()` on it.
 - **Breaking:** the Vulkan backend needs Vulkan 1.3 with timeline semaphores and descriptor indexing. A GPU without them is passed over with a message, and the engine goes on to WebGPU.
 - Vulkan: dynamic rendering replaces render passes and framebuffers, so a resize rebuilds images and no pipeline.
 - Vulkan: one timeline semaphore replaces the fences of frames, uploads and deferred deletion. Binary semaphores are kept only for the swapchain, one per image.

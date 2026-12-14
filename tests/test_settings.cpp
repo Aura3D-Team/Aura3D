@@ -288,7 +288,7 @@ void testRuntimeChangesAndSubscribers()
     AuraSettings &settings = fresh();
 
     std::vector<std::string> changed;
-    const u32 id = settings.subscribe(
+    SettingsWatch subscription = settings.subscribe(
         [&changed](std::string_view path)
         {
             changed.emplace_back(path);
@@ -297,9 +297,11 @@ void testRuntimeChangesAndSubscribers()
     AURA_CHECK(settings.set(setting::audioVolume, 0.5), "a valid runtime change is taken");
     AURA_CHECK(settings.get(setting::audioVolume) == 0.5, "and read back");
     AURA_CHECK(changed == std::vector<std::string>{"audio.volume"}, "subscribers hear the path that changed");
+    AURA_CHECK(settings.set(setting::audioVolume, 0.5) && changed.size() == 1,
+               "setting the value it already has tells no one");
 
     AURA_CHECK(!settings.set(setting::audioVolume, 3.0), "an invalid one is refused");
-    AURA_CHECK(settings.get(setting::audioVolume) == 0.5, "and leaves the value alone");
+    AURA_CHECK(settings.get(setting::audioVolume) == 0.5 && changed.size() == 1, "and leaves the value alone");
 
     const std::string file = writeFile("runtime", R"({ "audio": { "volume": 0.9, "channels": 1 } })");
     changed.clear();
@@ -309,12 +311,69 @@ void testRuntimeChangesAndSubscribers()
     AURA_CHECK(changed == std::vector<std::string>{"audio.channels"},
                "a reload tells subscribers about what changed, and only that");
 
-    settings.unsubscribe(id);
+    subscription.reset();
     changed.clear();
-    AURA_CHECK(settings.set(setting::audioVolume, 0.7) && changed.empty(), "an unsubscribed handler is not called");
+    AURA_CHECK(settings.set(setting::audioVolume, 0.7) && changed.empty(), "an ended subscription is not called");
 
     settings.clearRuntime();
     AURA_CHECK(settings.get(setting::audioVolume) == 1.0, "clearing drops runtime changes");
+}
+
+void testWatchesAndBindings()
+{
+    AuraSettings &settings = fresh();
+    const AuraSettings &reader = settings; // a watch needs only a const store, as a renderer's user holds it
+
+    std::vector<double> volumes;
+    {
+        const SettingsWatch watch = reader.watch(setting::audioVolume,
+                                                 [&volumes](double volume)
+                                                 {
+                                                     volumes.push_back(volume);
+                                                 });
+        AURA_CHECK(volumes.empty(), "a watch is not called for the value there already");
+        settings.set(setting::audioVolume, 0.25);
+        settings.set(setting::audioChannels, 1);
+        AURA_CHECK(volumes == std::vector<double>{0.25}, "it is called with its own setting's new value, typed");
+        settings.clearRuntime();
+        AURA_CHECK((volumes == std::vector<double>{0.25, 1.0}), "clearing a runtime change is a change too");
+    }
+    settings.set(setting::audioVolume, 0.5);
+    AURA_CHECK(volumes.size() == 2, "a watch ends with its handle");
+
+    std::string title = "unset";
+    SettingsWatch bound = reader.bind(setting::windowTitle,
+                                      [&title](const std::string &value)
+                                      {
+                                          title = value;
+                                      });
+    AURA_CHECK(title.empty(), "bind applies the value there now");
+    settings.set(setting::windowTitle, std::string{"Bound"});
+    AURA_CHECK(title == "Bound", "and every change after");
+
+    SettingsWatch moved = std::move(bound);
+    // NOLINTNEXTLINE(bugprone-use-after-move): a moved-from watch is defined as empty.
+    AURA_CHECK(!bound.active() && moved.active(), "a moved handle carries the watch");
+    settings.set(setting::windowTitle, std::string{"Moved"});
+    AURA_CHECK(title == "Moved", "which still runs");
+
+    //! The handler that ends another watch, as one destroying the object that owns it would.
+    int laterCalls = 0;
+    SettingsWatch later;
+    SettingsWatch first = reader.watch(setting::audioVolume,
+                                       [&later](double)
+                                       {
+                                           later.reset();
+                                       });
+    later = reader.watch(setting::audioVolume,
+                         [&laterCalls](double)
+                         {
+                             ++laterCalls;
+                         });
+    settings.set(setting::audioVolume, 0.75);
+    AURA_CHECK(laterCalls == 0, "a watch ended by an earlier handler in the same change is not called");
+
+    settings.clearRuntime();
 }
 
 void testSchemaAndReferenceMatchTheCommittedFiles()
@@ -369,6 +428,7 @@ int main()
     testTypedHelpers();
     testVSyncModeDecidesWhetherTheDisplayPaces();
     testRuntimeChangesAndSubscribers();
+    testWatchesAndBindings();
     testSchemaAndReferenceMatchTheCommittedFiles();
 
     AURA_TEST_MAIN_RETURN();

@@ -80,6 +80,12 @@ if(AURA_ENABLE_UI AND X11_FOUND AND NOT CMAKE_CROSSCOMPILING AND NOT APPLE)
     # RESOURCE_LOCK: it reads its windows back from the X server, so no other test may open windows there meanwhile.
     # https://cmake.org/cmake/help/latest/prop_test/RESOURCE_LOCK.html
     set_tests_properties(test_frame_conformance PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77 RESOURCE_LOCK test_display)
+
+    # The settings an engine applies while it runs; reads its window's title back through Xlib.
+    add_executable(test_runtime_settings test_runtime_settings.cpp XlibWindow.cpp)
+    target_link_libraries(test_runtime_settings PRIVATE Aura3D::Aura3D X11::X11)
+    add_test(NAME test_runtime_settings COMMAND test_runtime_settings)
+    set_tests_properties(test_runtime_settings PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77 RESOURCE_LOCK test_display)
 endif()
 
 # The GPU backends on a real device, under the API's own validation. Like test_frame_conformance it opens windows, so it

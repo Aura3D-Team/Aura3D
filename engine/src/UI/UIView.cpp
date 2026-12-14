@@ -54,6 +54,15 @@ UIView::UIView(IRenderer &renderer, const UIViewDesc &desc, std::unique_ptr<IWin
                                                                    : desc.windowTitle)
 {
     _zoom = std::clamp(_zoom, _scaling.minZoom, _scaling.maxZoom);
+    //! The handler holds the settings, not the renderer: a UIView kept past Engine::switchBackend() outlives its
+    //! renderer, but never the settings.
+    if (const AuraSettings *settings = renderer.settings(); settings && desc.windowTitle.empty())
+        _titleWatch = settings->watch(setting::windowTitle,
+                                      [this, settings](const std::string &)
+                                      {
+                                          //! windowTitle() puts the application's name in for an empty one.
+                                          _windowTitle = settings->windowTitle();
+                                      });
     _root.setDecoration(std::move(decoration));
     if (!desc.windowTitle.empty())
         if (auto *window = _renderer->getWindowManager())
@@ -84,6 +93,7 @@ IWindowDecoration *UIView::windowDecoration() const noexcept
 
 void UIView::setWindowTitle(std::string title)
 {
+    _titleWatch.reset();
     _windowTitle = std::move(title);
     if (auto *window = _renderer->getWindowManager())
         window->setTitle(_windowTitle.c_str());
@@ -142,28 +152,26 @@ void UIView::attachInput(wma::IWindowManager &window)
 
     for (const i32 button : {wma::MouseButton::WMALeft, wma::MouseButton::WMARight, wma::MouseButton::WMAMiddle})
     {
-        _mouse->addButtonAction(button,
-                                wma::MouseAction{[this, button, alive]()
-                                                 {
-                                                     if (alive.expired() ||
-                                                         INK_FLAG_CHECK(_flags, UIViewFlags::TouchActive))
-                                                         return;
-                                                     //! The cursor is read here rather than
-                                                     //! trusted from the last frame: a
-                                                     //! click is where the pointer is now.
-                                                     _syncPointer();
-                                                     _root.pointerDown(_pointer, toPointerButton(button),
-                                                                       _window->getKeyboardListener().modifiers());
-                                                 },
-                                                 [this, button, alive]()
-                                                 {
-                                                     if (alive.expired() ||
-                                                         INK_FLAG_CHECK(_flags, UIViewFlags::TouchActive))
-                                                         return;
-                                                     _syncPointer();
-                                                     _root.pointerUp(_pointer, toPointerButton(button),
-                                                                     _window->getKeyboardListener().modifiers());
-                                                 }});
+        _mouse->addButtonAction(
+            button, wma::MouseAction{[this, button, alive]()
+                                     {
+                                         if (alive.expired() || INK_FLAG_CHECK(_flags, UIViewFlags::TouchActive))
+                                             return;
+                                         //! The cursor is read here rather than
+                                         //! trusted from the last frame: a
+                                         //! click is where the pointer is now.
+                                         _syncPointer();
+                                         _root.pointerDown(_pointer, toPointerButton(button),
+                                                           _window->getKeyboardListener().modifiers());
+                                     },
+                                     [this, button, alive]()
+                                     {
+                                         if (alive.expired() || INK_FLAG_CHECK(_flags, UIViewFlags::TouchActive))
+                                             return;
+                                         _syncPointer();
+                                         _root.pointerUp(_pointer, toPointerButton(button),
+                                                         _window->getKeyboardListener().modifiers());
+                                     }});
     }
 
     wma::KeyboardListener &keyboard = window.getKeyboardListener();

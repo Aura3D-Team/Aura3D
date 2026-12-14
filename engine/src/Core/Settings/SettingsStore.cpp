@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <utility>
 
 #include <ink/EnhancedJson.h>
 #include <ink/Inkogger.h>
@@ -278,10 +279,15 @@ SettingsStore::~SettingsStore() = default;
 void SettingsStore::setSources(std::vector<std::unique_ptr<ISettingsSource>> sources)
 {
     _sources = std::move(sources);
-    reload();
+    load(Announce::No);
 }
 
 void SettingsStore::reload()
+{
+    load(Announce::Yes);
+}
+
+void SettingsStore::load(Announce announce)
 {
     _diagnostics.clear();
 
@@ -298,7 +304,9 @@ void SettingsStore::reload()
 
     const std::vector<SettingValue> before = std::move(_values);
     _values = std::move(values);
-    notify(before);
+    for (u16 i = 0; i < kSettingCount; ++i)
+        if (before[i] != _values[i])
+            changed(i, announce);
 }
 
 void SettingsStore::applyRuntime(std::vector<SettingValue> &values) const
@@ -316,19 +324,25 @@ void SettingsStore::clearRuntime()
     reload();
 }
 
-void SettingsStore::notify(const std::vector<SettingValue> &before)
+void SettingsStore::changed(u16 index, Announce announce)
 {
-    if (_handlers.empty())
-        return;
-
-    const auto handlers = _handlers;
-    for (usize i = 0; i < _values.size(); ++i)
+    const std::string_view path = settingsSchema()[index].path;
+    bool applied = false;
+    //! A copy, as a handler may add or end watches. One ended by an earlier handler is skipped: its owner may be gone.
+    for (const std::vector<Handler> handlers = _handlers; const Handler &handler : handlers)
     {
-        if (before[i] == _values[i])
+        if (handler.index != index && handler.index != kAnySetting)
             continue;
-        for (const auto &[id, handler] : handlers)
-            handler(settingsSchema()[i].path);
+        const auto live = std::ranges::find(_handlers, handler.id, &Handler::id);
+        if (live == _handlers.end())
+            continue;
+        applied = applied || handler.index == index;
+        handler.call(path);
     }
+    if (!applied && announce == Announce::Yes)
+        INK_INFO << "Settings: " << path
+                 << " changed; nothing applies it while running, so it takes effect where it is "
+                 << "next read, usually at the next start";
 }
 
 bool SettingsStore::setValue(u16 index, SettingValue value)
@@ -347,25 +361,56 @@ bool SettingsStore::setValue(u16 index, SettingValue value)
         return true;
 
     _values[index] = std::move(value);
-    for (const auto handlers = _handlers; const auto &[id, handler] : handlers)
-        handler(desc.path);
+    changed(index, Announce::Yes);
     return true;
 }
 
-u32 SettingsStore::subscribe(ChangeHandler handler)
+SettingsWatch SettingsStore::subscribe(ChangeHandler handler) const
 {
-    const u32 id = _nextHandler++;
-    _handlers.emplace_back(id, std::move(handler));
-    return id;
+    return addHandler(kAnySetting, std::move(handler));
 }
 
-void SettingsStore::unsubscribe(u32 id)
+SettingsWatch SettingsStore::addHandler(u16 index, ChangeHandler call) const
+{
+    const u32 id = _nextHandler++;
+    _handlers.push_back({id, index, std::move(call)});
+    return {*this, id};
+}
+
+void SettingsStore::removeHandler(u32 id) const noexcept
 {
     std::erase_if(_handlers,
-                  [id](const auto &entry)
+                  [id](const Handler &handler)
                   {
-                      return entry.first == id;
+                      return handler.id == id;
                   });
+}
+
+SettingsWatch::SettingsWatch(SettingsWatch &&other) noexcept
+    : _store(std::exchange(other._store, nullptr)), _id(std::exchange(other._id, 0))
+{
+}
+
+SettingsWatch &SettingsWatch::operator=(SettingsWatch &&other) noexcept
+{
+    if (this != &other)
+    {
+        reset();
+        _store = std::exchange(other._store, nullptr);
+        _id = std::exchange(other._id, 0);
+    }
+    return *this;
+}
+
+SettingsWatch::~SettingsWatch()
+{
+    reset();
+}
+
+void SettingsWatch::reset() noexcept
+{
+    if (_store)
+        std::exchange(_store, nullptr)->removeHandler(_id);
 }
 
 std::optional<SettingValue> SettingsStore::value(std::string_view path) const

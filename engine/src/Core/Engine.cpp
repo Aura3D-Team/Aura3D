@@ -31,7 +31,12 @@ Engine::Engine(const aura3d::AuraConfig &defaults, const std::string &configPath
     aura3d::AuraSettings::get()->configure(defaults, configPath);
 
     const aura3d::AuraSettings *config = aura3d::AuraSettings::get();
-    ink::LogManager::getInstance().setGlobalLevel(config->logLevel());
+    _settingsWatches.push_back(config->bind(aura3d::setting::loggingLevel,
+                                            [](const std::string &)
+                                            {
+                                                ink::LogManager::getInstance().setGlobalLevel(
+                                                    aura3d::AuraSettings::get()->logLevel());
+                                            }));
     if (config->get(aura3d::setting::loggingFile))
     {
         const std::string logsPath = config->get(aura3d::setting::pathLogs);
@@ -52,6 +57,8 @@ Engine::Engine(const aura3d::AuraConfig &defaults, const std::string &configPath
 
 Engine::~Engine()
 {
+    _settingsWatches.clear();
+
 #ifdef AURA_ENABLE_DEBUG_MODE
     aura3d::installFrameObserver(nullptr);
     _debugMode.reset();
@@ -105,6 +112,24 @@ void Engine::_createRenderer()
     }
 
     _adoptRenderer(requested);
+
+    //! Watched, not bound: each renderer _adoptRenderer() makes, switchBackend()'s too, starts from these already.
+    _settingsWatches.push_back(config->watch(aura3d::setting::rendererGpuTiming,
+                                             [this](bool enabled)
+                                             {
+                                                 //! None after a switchBackend() whose every fallback failed.
+                                                 if (_renderer)
+                                                     _renderer->setGpuTimingEnabled(enabled);
+                                             }));
+    _settingsWatches.push_back(
+        config->watch(aura3d::setting::windowTitle,
+                      [this](const std::string &)
+                      {
+                          //! windowTitle() puts the application's name in for an empty one.
+                          wma::IWindowManager *window = _renderer ? _renderer->getWindowManager() : nullptr;
+                          if (window)
+                              window->setTitle(aura3d::AuraSettings::get()->windowTitle().c_str());
+                      }));
 }
 
 void Engine::_createAudio()
@@ -119,7 +144,11 @@ void Engine::_createAudio()
     _audio = std::make_unique<aura3d::AudioEngine>(wma::openAudioDevice(deviceConfig, config->audioBackend()),
                                                    static_cast<u32>(config->get(aura3d::setting::audioMaxVoices)));
 
-    _audio->setMasterVolume(static_cast<f32>(config->get(aura3d::setting::audioVolume)));
+    _settingsWatches.push_back(config->bind(aura3d::setting::audioVolume,
+                                            [this](double volume)
+                                            {
+                                                _audio->setMasterVolume(static_cast<f32>(volume));
+                                            }));
 }
 
 void Engine::_createDebugMode()
