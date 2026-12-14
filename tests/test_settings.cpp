@@ -343,8 +343,21 @@ void testSchemaAndReferenceMatchTheCommittedFiles()
 
 } // namespace
 
+void testVersionStringIsTheVersionFile()
+{
+    //! VERSION is Semantic Versioning: a pre-release part ("1.0.0-rc.1") must survive into the string apps log.
+    std::ifstream file(std::string{AURA_DOCS_DIR} + "/../VERSION");
+    std::string version;
+    std::getline(file, version);
+    while (!version.empty() && (version.back() == '\r' || version.back() == ' '))
+        version.pop_back();
+    AURA_CHECK(!version.empty() && version == AURA_VERSION_STRING,
+               "AURA_VERSION_STRING is VERSION, pre-release included");
+}
+
 int main()
 {
+    testVersionStringIsTheVersionFile();
     testBuiltInDefaults();
     testLayersOverrideKeyByKey();
     testPlatformFileOverridesTheFile();

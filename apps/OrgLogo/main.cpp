@@ -13,10 +13,10 @@
 // Layering, and why each layer is drawn the way it is:
 //   1. The sky is a screen-filling textured quad through the 3D path -- it is
 //      opaque, it never changes, and it is what everything else composites on.
-//   2. The stars and the orb go through IRenderer::drawBatch(), the unlit
-//      overlay path: it blends, it takes window-pixel coordinates, and it turns
-//      a whole layer into a single draw call. The 3D path does neither of the
-//      first two.
+//   2. The stars and the orb go through the unlit overlay path: it blends, it
+//      takes window-pixel coordinates, and it turns a whole layer into a single
+//      draw call. The 3D path does neither of the first two. The stars spin, so
+//      they are drawBatch() geometry; the orb is an upright quad, drawQuads().
 //
 // Nothing here reaches inside the engine: the logo is built entirely on the
 // public IRenderer surface.
@@ -153,11 +153,6 @@ int main()
 
     float elapsed = 0.0f;
 
-    std::vector<gfx::BatchVertex> orbVertices;
-    std::vector<u32> orbIndices;
-    orbVertices.reserve(4);
-    orbIndices.reserve(6);
-
     renderer.run(
         [&](const Frame &frame)
         {
@@ -179,11 +174,9 @@ int main()
 
             //! The orb goes last, so its glow washes over the stars behind it and
             //! any meteor passes below rather than across it.
-            orbVertices.clear();
-            orbIndices.clear();
-            appendQuad(orbVertices, orbIndices, layout.center, {layout.orbHalfExtent, layout.orbHalfExtent}, 0.0f,
-                       UvRect{}, glm::vec4(1.0f));
-            renderer.drawBatch(orbVertices, orbIndices, flameTexture);
+            const std::array<gfx::Quad, 1> orb{
+                {{layout.center - layout.orbHalfExtent, gfx::packSize(glm::vec2{layout.orbHalfExtent * 2.0f})}}};
+            renderer.drawQuads(orb, flameTexture);
 
             renderer.endRenderPass();
         });

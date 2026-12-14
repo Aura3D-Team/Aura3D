@@ -21,6 +21,7 @@ endif()
 
 include("${_aura_deps}")
 include("${_aura_targets}")
+include("${CMAKE_CURRENT_LIST_DIR}/Shaders.cmake") # aura_add_shaders()
 
 unset(_aura_suffix)
 unset(_aura_deps)

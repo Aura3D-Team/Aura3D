@@ -9,7 +9,18 @@ namespace aura3d
 
 u32 bytesPerTexel(TextureFormat format) noexcept
 {
-    return format == TextureFormat::Rgba16Float ? 8u : 4u;
+    switch (format)
+    {
+    case TextureFormat::Coverage8:
+        return 1;
+    case TextureFormat::Rgba16Float:
+        return 8;
+    case TextureFormat::Rgba8Unorm:
+    case TextureFormat::Rgba8Srgb:
+    case TextureFormat::Depth:
+        break;
+    }
+    return 4;
 }
 
 f32 halfToFloat(u16 half) noexcept

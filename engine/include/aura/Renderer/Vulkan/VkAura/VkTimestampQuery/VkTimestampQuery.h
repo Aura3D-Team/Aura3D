@@ -17,8 +17,8 @@
  * FrameProfiler measures CPU wall time, which on a GPU backend answers a
  * different question than it appears to: `Submit` is how long vkQueueSubmit
  * took to hand work over, not how long the work took, and a frame that is
- * entirely GPU-bound shows up as time spent waiting on a fence somewhere
- * else entirely. Two timestamps written into the frame's own command buffer are
+ * entirely GPU-bound shows up as time spent waiting for an earlier one
+ * somewhere else entirely. Two timestamps written into the frame's own command buffer are
  * the only way to get the other half of that. VulkanRenderer creates the pool
  * the first frame IRenderer::gpuTimingEnabled() is set.
  *
@@ -27,11 +27,13 @@
  * Reading a query for the frame just recorded means waiting for the GPU to
  * finish it -- a full pipeline stall, and a measurement of the stall rather
  * than of the frame. Instead each frame slot's results are read at the top of
- * its *next* use, immediately after the fence wait the render loop already
- * performs, at which point the values are guaranteed available and the read
+ * its *next* use, immediately after the wait on VkTimelineQueue the render
+ * loop already performs, at which point the values are guaranteed available and the read
  * costs nothing. The reported timing therefore trails the CPU by the number of
  * frames in flight, which for a benchmark averaging thousands of frames is not
  * a distinction that matters.
+ *
+ * https://docs.vulkan.org/samples/latest/samples/api/timestamp_queries/README.html
  */
 
 namespace aura3d
@@ -96,7 +98,7 @@ class VkTimestampQuery
     /**
      * @brief Reads back @p frameSlot's completed pair, if there is one.
      *
-     * Call only once the slot's fence has been waited on -- the render loop
+     * Call only once the slot's submission has been waited for -- the render loop
      * already does that at the top of every frame, which is where this belongs.
      * Non-blocking: a slot whose results are not ready is counted as a dropped
      * sample rather than waited for. A resolved time also goes to the frame

@@ -53,6 +53,48 @@ const std::array<u8, 256> &srgbToLinear()
     return value > 0.0f ? static_cast<u32>(std::lround(std::min(value, 1.0f) * 255.0f)) : 0u;
 }
 
+/// @p pixels, tightly packed in @p texture's format, into the rectangle at (@p x, @p y), as the linear ARGB8888 words
+/// the rasteriser samples.
+//! shortcut: linear 8-bit texels, so sRGB loses dark precision and half floats clamp to [0, 1]; store float texels if
+//! the software path ever has to show HDR or banding-free gradients.
+void writeTexels(Texture &texture, u32 x, u32 y, u32 width, u32 height, std::span<const std::byte> pixels)
+{
+    const usize rowBytes = width * static_cast<usize>(bytesPerTexel(texture.format));
+    const std::array<u8, 256> &linear = srgbToLinear();
+    for (u32 row = 0; row < height; ++row)
+    {
+        const auto *source = reinterpret_cast<const u8 *>(pixels.data()) + row * rowBytes;
+        const usize first = static_cast<usize>(y + row) * static_cast<usize>(texture.width) + x;
+        if (texture.format == TextureFormat::Coverage8)
+        {
+            std::memcpy(texture.coverage.data() + first, source, rowBytes);
+            continue;
+        }
+        u32 *target = texture.data.data() + first;
+        for (u32 column = 0; column < width; ++column)
+        {
+            const u8 *texel = source + column * static_cast<usize>(4);
+            u32 r = texel[0], g = texel[1], b = texel[2], a = texel[3];
+            if (texture.format == TextureFormat::Rgba8Srgb)
+            {
+                r = linear[r];
+                g = linear[g];
+                b = linear[b];
+            }
+            else if (texture.format == TextureFormat::Rgba16Float)
+            {
+                std::array<u16, 4> halves{};
+                std::memcpy(halves.data(), source + column * sizeof(halves), sizeof(halves));
+                r = linearByte(halfToFloat(halves[0]));
+                g = linearByte(halfToFloat(halves[1]));
+                b = linearByte(halfToFloat(halves[2]));
+                a = linearByte(halfToFloat(halves[3]));
+            }
+            target[column] = (a << 24u) | (r << 16u) | (g << 8u) | b;
+        }
+    }
+}
+
 //! One level down, box-filtered: each output texel averages the 2x2 block it covers, clamped at an odd edge.
 [[nodiscard]] Texture halve(const Texture &source)
 {
@@ -93,9 +135,7 @@ CPURenderer::~CPURenderer()
 
 void CPURenderer::initialize(aura3d::AuraSettings *settings, const JobSystem *jobs)
 {
-    _vertexBufferPool3d.reserve(256);
-    _indexBufferPool.reserve(256);
-    _texturePool.reserve(64);
+    _settings = settings;
 
     //! Stored before _createWindow(): it builds _frameBufferManager, which
     //! dispatches both rasterisation and presentation through this pool
@@ -137,7 +177,7 @@ void CPURenderer::cleanup()
 {
     clearSharedResources();
     _activeFrame = nullptr;
-    _passTarget = 0;
+    _passTarget = {};
     _renderTargets.clear();
     _frameBufferManager.reset();
     _windowManagerApi.reset();
@@ -146,19 +186,19 @@ void CPURenderer::cleanup()
     _texturePool.clear();
 }
 
-//! Pools are indexed 0-based but handles are 1-based, so that no valid handle
-//! collides with the invalid-handle sentinel, and 0 stays reserved as "nothing bound".
+//! Everything here is freed at once when destroyed: only the CPU reads it, and only inside a call, so a slot is free
+//! for the next resource straight away.
 VertexBufferHandle CPURenderer::createVertexBuffer(std::vector<gfx::Vertex3D> &&vertices)
 {
-    _vertexBufferPool3d.push_back(std::move(vertices));
-    return static_cast<VertexBufferHandle>(_vertexBufferPool3d.size());
+    return _vertexBufferPool3d.add(std::move(vertices));
 }
 
 bool CPURenderer::_updateVertexBuffer(VertexBufferHandle handle, std::span<const gfx::Vertex3D> vertices)
 {
-    if (!isValidHandle(handle) || handle.value() > _vertexBufferPool3d.size())
+    std::vector<gfx::Vertex3D> *found = _vertexBufferPool3d.find(handle);
+    if (!found)
         return false;
-    std::vector<gfx::Vertex3D> &stored = _vertexBufferPool3d[handle.value() - 1];
+    std::vector<gfx::Vertex3D> &stored = *found;
     if (vertices.size() > stored.size())
         return false;
     std::ranges::copy(vertices, stored.begin());
@@ -171,43 +211,12 @@ IndexBufferHandle CPURenderer::createIndexBuffer(std::vector<u16> &&indices)
     up.reserve(indices.size());
     for (u16 i : indices)
         up.push_back(static_cast<u32>(i));
-    _indexBufferPool.push_back(std::move(up));
-    return static_cast<IndexBufferHandle>(_indexBufferPool.size());
+    return _indexBufferPool.add(std::move(up));
 }
 
 IndexBufferHandle CPURenderer::createIndexBuffer(std::vector<u32> &&indices)
 {
-    _indexBufferPool.push_back(std::move(indices));
-    return static_cast<IndexBufferHandle>(_indexBufferPool.size());
-}
-
-TextureHandle CPURenderer::createTextureFromPixels(const u8 *rgbaPixels, u32 width, u32 height)
-{
-    if (!rgbaPixels || !validTextureSize(width, height, 4))
-    {
-        INK_ERROR << "CPURenderer: refusing invalid texture data or dimensions";
-        return {};
-    }
-
-    Texture tex(static_cast<int>(width), static_cast<int>(height));
-
-    //! Repack RGBA8 into the ARGB8888 words the framebuffer samples.
-    const size_t texelCount = static_cast<size_t>(width) * height;
-    for (size_t i = 0; i < texelCount; ++i)
-    {
-        const u8 r = rgbaPixels[i * 4 + 0];
-        const u8 g = rgbaPixels[i * 4 + 1];
-        const u8 b = rgbaPixels[i * 4 + 2];
-        const u8 a = rgbaPixels[i * 4 + 3];
-
-        tex.data[i] = (static_cast<u32>(a) << 24) | (static_cast<u32>(r) << 16) | (static_cast<u32>(g) << 8) |
-                      static_cast<u32>(b);
-    }
-
-    //! Textures are stored as mip-level vectors.
-    //! Handle is 1-based so that no valid handle collides with the invalid-handle sentinel.
-    _texturePool.emplace_back().push_back(std::move(tex));
-    return static_cast<TextureHandle>(_texturePool.size()); // 1-based
+    return _indexBufferPool.add(std::move(indices));
 }
 
 TextureHandle CPURenderer::createTexture(const TextureDesc &desc, std::span<const std::byte> pixels)
@@ -217,146 +226,56 @@ TextureHandle CPURenderer::createTexture(const TextureDesc &desc, std::span<cons
         INK_ERROR << "CPURenderer: TextureFormat::Depth is for render targets, and this backend has no depth targets";
         return {};
     }
-    const u32 texelBytes = bytesPerTexel(desc.format);
+    const bool coverage = desc.format == TextureFormat::Coverage8;
+    const usize texelBytes = bytesPerTexel(desc.format);
     if (!validTextureSize(desc.width, desc.height, texelBytes) ||
-        pixels.size() != static_cast<size_t>(desc.width) * desc.height * texelBytes)
+        (!pixels.empty() && pixels.size() != static_cast<usize>(desc.width) * desc.height * texelBytes))
     {
-        INK_ERROR << "CPURenderer: createTexture pixels do not match the descriptor's size and format";
+        INK_ERROR << "CPURenderer: createTexture: the size is zero or too large, or the pixels do not match it";
         return {};
     }
 
-    //! shortcut: texels are stored as linear 8-bit, so sRGB loses dark precision and half floats clamp to
-    //! [0, 1]; store float texels if the software path ever has to show HDR or banding-free gradients.
-    Texture base(static_cast<i32>(desc.width), static_cast<i32>(desc.height));
+    Texture base(static_cast<i32>(desc.width), static_cast<i32>(desc.height), coverage);
+    base.format = desc.format;
     base.wrapU = desc.sampler.wrapU;
     base.wrapV = desc.sampler.wrapV;
     base.nearest = desc.sampler.magFilter == TextureFilter::Nearest;
-    const auto *bytes = reinterpret_cast<const u8 *>(pixels.data());
-    for (size_t i = 0; i < base.data.size(); ++i)
-    {
-        u32 r = 0, g = 0, b = 0, a = 0;
-        if (desc.format == TextureFormat::Rgba16Float)
-        {
-            std::array<u16, 4> halves{};
-            std::memcpy(halves.data(), bytes + i * 8, sizeof(halves));
-            r = linearByte(halfToFloat(halves[0]));
-            g = linearByte(halfToFloat(halves[1]));
-            b = linearByte(halfToFloat(halves[2]));
-            a = linearByte(halfToFloat(halves[3]));
-        }
-        else
-        {
-            const u8 *texel = bytes + i * 4;
-            const bool srgb = desc.format == TextureFormat::Rgba8Srgb;
-            r = srgb ? srgbToLinear()[texel[0]] : texel[0];
-            g = srgb ? srgbToLinear()[texel[1]] : texel[1];
-            b = srgb ? srgbToLinear()[texel[2]] : texel[2];
-            a = texel[3];
-        }
-        base.data[i] = (a << 24u) | (r << 16u) | (g << 8u) | b;
-    }
+    if (!pixels.empty())
+        writeTexels(base, 0, 0, desc.width, desc.height, pixels);
 
-    auto &chain = _texturePool.emplace_back();
-    const u32 levels = desc.mipmaps ? mipLevelCount(desc.width, desc.height) : 1u;
+    std::vector<Texture> chain;
+    const u32 levels = desc.mipmaps && !coverage ? mipLevelCount(desc.width, desc.height) : 1u;
     chain.reserve(levels);
     chain.push_back(std::move(base));
     while (chain.size() < levels)
         chain.push_back(halve(chain.back()));
     chain.front().levels = levels;
-    return static_cast<TextureHandle>(_texturePool.size());
+    return _texturePool.add(std::move(chain));
 }
 
-TextureHandle CPURenderer::createDynamicTexture(u32 width, u32 height)
+void CPURenderer::updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *pixels)
 {
-    if (!validTextureSize(width, height, 4))
-    {
-        INK_ERROR << "CPURenderer: refusing invalid texture dimensions";
-        return {};
-    }
-
-    //! Texture's constructor zero-fills, i.e. transparent black.
-    Texture tex(static_cast<int>(width), static_cast<int>(height));
-    _texturePool.emplace_back().push_back(std::move(tex));
-    return static_cast<TextureHandle>(_texturePool.size()); // 1-based
-}
-
-TextureHandle CPURenderer::createCoverageTexture(u32 width, u32 height)
-{
-    if (!validTextureSize(width, height, 1))
-    {
-        INK_ERROR << "CPURenderer: refusing invalid coverage texture dimensions";
-        return {};
-    }
-
-    Texture tex(static_cast<i32>(width), static_cast<i32>(height), true);
-    _texturePool.emplace_back().push_back(std::move(tex));
-    return static_cast<TextureHandle>(_texturePool.size());
-}
-
-void CPURenderer::updateCoverageTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height,
-                                              const u8 *coverage)
-{
-    if (!coverage || width == 0 || height == 0)
+    if (!pixels || width == 0 || height == 0)
         return;
-    if (!isValidHandle(handle) || handle.value() > _texturePool.size())
-    {
-        INK_ERROR << "CPURenderer: coverage update on an unknown texture";
-        return;
-    }
-
-    auto &mips = _texturePool[handle.value() - 1];
-    if (mips.empty())
-        return;
-    Texture &tex = mips[0];
-    if (tex.coverage.empty() ||
-        !regionFits(x, y, width, height, static_cast<u32>(tex.width), static_cast<u32>(tex.height)))
-    {
-        INK_ERROR << "CPURenderer: invalid coverage texture update";
-        return;
-    }
-
-    for (u32 row = 0; row < height; ++row)
-        std::memcpy(tex.coverage.data() + static_cast<size_t>(y + row) * tex.width + x,
-                    coverage + static_cast<size_t>(row) * width, width);
-}
-
-void CPURenderer::updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *rgbaPixels)
-{
-    if (!rgbaPixels || width == 0 || height == 0)
-        return;
-
-    if (!isValidHandle(handle) || handle.value() > _texturePool.size())
+    std::vector<Texture> *chain = _texturePool.find(handle);
+    if (!chain || chain->empty())
     {
         INK_ERROR << "CPURenderer: updateTextureRegion on an unknown texture";
         return;
     }
-
-    auto &mips = _texturePool[handle.value() - 1];
-    if (mips.empty())
-        return;
-
-    Texture &tex = mips[0];
-    if (!tex.coverage.empty() || tex.levels > 1)
+    Texture &texture = chain->front();
+    if (texture.levels > 1 || texture.format == TextureFormat::Rgba16Float)
     {
-        INK_ERROR << "CPURenderer: RGBA update on a coverage or mipmapped texture";
+        INK_ERROR << "CPURenderer: updateTextureRegion on a mipmapped or half-float texture";
         return;
     }
-    if (!regionFits(x, y, width, height, static_cast<u32>(tex.width), static_cast<u32>(tex.height)))
+    if (!regionFits(x, y, width, height, static_cast<u32>(texture.width), static_cast<u32>(texture.height)))
     {
         INK_ERROR << "CPURenderer: updateTextureRegion rectangle exceeds the texture bounds";
         return;
     }
-
-    //! Repack RGBA8 rows into the ARGB8888 words the framebuffer samples.
-    for (u32 row = 0; row < height; ++row)
-    {
-        const u8 *src = rgbaPixels + static_cast<size_t>(row) * width * 4;
-        u32 *dst = tex.data.data() + static_cast<size_t>(y + row) * tex.width + x;
-
-        for (u32 col = 0; col < width; ++col, src += 4)
-            dst[col] = (static_cast<u32>(src[3]) << 24) | (static_cast<u32>(src[0]) << 16) |
-                       (static_cast<u32>(src[1]) << 8) | static_cast<u32>(src[2]);
-    }
+    const usize bytes = static_cast<usize>(width) * height * bytesPerTexel(texture.format);
+    writeTexels(texture, x, y, width, height, std::as_bytes(std::span{pixels, bytes}));
 }
 
 IRenderer::FrameReach CPURenderer::_acquireFrame()
@@ -374,7 +293,7 @@ void CPURenderer::_openRenderPass()
     AURA_FRAME_SCOPE(FramePhase::BeginPass);
 
     _activeFrame = _frameBufferManager.get();
-    _passTarget = 0;
+    _passTarget = {};
     if (_activeFrame)
         _activeFrame->clear(_clearColorU32);
 }
@@ -382,10 +301,11 @@ void CPURenderer::_openRenderPass()
 bool CPURenderer::_openRenderPass(RenderTargetHandle target)
 {
     AURA_FRAME_SCOPE(FramePhase::BeginPass);
-    if (!isValidHandle(target) || target.value() > _renderTargets.size())
+    RenderTarget *chosen = _renderTargets.find(target);
+    if (!chosen)
         return false;
-    _activeFrame = _renderTargets[target.value() - 1].frame.get();
-    _passTarget = target.value();
+    _activeFrame = chosen->frame.get();
+    _passTarget = target;
     _activeFrame->clear(_clearColorU32);
     return true;
 }
@@ -402,16 +322,16 @@ CpuFrameBufferManager *CPURenderer::getFrameBufferManager() noexcept
 
 std::vector<std::byte> *CPURenderer::_bufferOf(BufferHandle handle) noexcept
 {
-    return isValidHandle(handle) && handle.value() <= _buffers.size() ? &_buffers[handle.value() - 1] : nullptr;
+    return _buffers.find(handle);
 }
 
 BufferHandle CPURenderer::createBuffer(usize bytes, std::span<const std::byte> initial)
 {
     if (bytes == 0 || initial.size() > bytes)
         return {};
-    std::vector<std::byte> &buffer = _buffers.emplace_back(bytes, std::byte{0});
+    std::vector<std::byte> buffer(bytes, std::byte{0});
     std::ranges::copy(initial, buffer.begin());
-    return BufferHandle{static_cast<u32>(_buffers.size())};
+    return _buffers.add(std::move(buffer));
 }
 
 bool CPURenderer::updateBuffer(BufferHandle handle, usize offset, std::span<const std::byte> bytes)
@@ -439,16 +359,16 @@ ComputeHandle CPURenderer::createCompute(const ComputeDesc &desc)
         INK_ERROR << "CPURenderer: a compute kernel needs ComputeDesc::cpu to run on the software backend";
         return {};
     }
-    _kernels.push_back({.buffers = desc.buffers, .cpu = desc.cpu});
-    return ComputeHandle{static_cast<u32>(_kernels.size())};
+    return _kernels.add({.buffers = desc.buffers, .cpu = desc.cpu});
 }
 
 void CPURenderer::dispatch(ComputeHandle kernel, std::span<const BufferHandle> buffers, glm::uvec3 groups,
                            std::span<const std::byte> constants)
 {
-    if (!isValidHandle(kernel) || kernel.value() > _kernels.size() || !_jobs)
+    const ComputeDesc *found = _kernels.find(kernel);
+    if (!found || !_jobs)
         return;
-    const ComputeDesc &desc = _kernels[kernel.value() - 1];
+    const ComputeDesc &desc = *found;
     std::vector<std::span<std::byte>> bound;
     for (const BufferHandle handle : buffers)
     {
@@ -509,18 +429,18 @@ RenderTargetHandle CPURenderer::createRenderTarget(const RenderTargetDesc &desc)
     target.frame = std::make_unique<CpuFrameBufferManager>(config, *_jobs);
     target.srgb = desc.format == TextureFormat::Rgba8Srgb;
     target.depth = desc.depth;
-    _texturePool.emplace_back().emplace_back(config.width, config.height);
-    target.colour = static_cast<TextureHandle>(_texturePool.size());
-    _renderTargets.push_back(std::move(target));
-    return RenderTargetHandle{static_cast<u32>(_renderTargets.size())};
+    std::vector<Texture> colour;
+    colour.emplace_back(config.width, config.height);
+    target.colour = _texturePool.add(std::move(colour));
+    return _renderTargets.add(std::move(target));
 }
 
 bool CPURenderer::resizeRenderTarget(RenderTargetHandle handle, u32 width, u32 height)
 {
-    if (!_jobs || !isValidHandle(handle) || handle.value() > _renderTargets.size() ||
-        !validTextureSize(width, height, 4))
+    RenderTarget *found = _renderTargets.find(handle);
+    if (!_jobs || !found || !validTextureSize(width, height, 4))
         return false;
-    RenderTarget &target = _renderTargets[handle.value() - 1];
+    RenderTarget &target = *found;
     CpuFrameBufferManager::Config config;
     config.width = static_cast<i32>(width);
     config.height = static_cast<i32>(height);
@@ -528,29 +448,84 @@ bool CPURenderer::resizeRenderTarget(RenderTargetHandle handle, u32 width, u32 h
     if (_activeFrame == target.frame.get())
         return false;
     target.frame = std::make_unique<CpuFrameBufferManager>(config, *_jobs);
-    _texturePool[target.colour.value() - 1] = {Texture(config.width, config.height)};
+    _texturePool[target.colour] = {Texture(config.width, config.height)};
     return true;
 }
 
 glm::uvec2 CPURenderer::targetSize(RenderTargetHandle target) const
 {
-    if (!isValidHandle(target) || target.value() > _renderTargets.size())
+    const RenderTarget *found = _renderTargets.find(target);
+    if (!found)
         return glm::uvec2{0};
-    const Texture &colour = _texturePool[_renderTargets[target.value() - 1].colour.value() - 1].front();
+    const Texture &colour = _texturePool[found->colour].front();
     return {static_cast<u32>(colour.width), static_cast<u32>(colour.height)};
 }
 
 TextureHandle CPURenderer::renderTargetTexture(RenderTargetHandle target) const
 {
-    return isValidHandle(target) && target.value() <= _renderTargets.size() ? _renderTargets[target.value() - 1].colour
-                                                                            : TextureHandle{};
+    const RenderTarget *found = _renderTargets.find(target);
+    return found ? found->colour : TextureHandle{};
+}
+
+bool CPURenderer::destroyTexture(TextureHandle texture)
+{
+    if (!_texturePool.contains(texture))
+        return false;
+    for (const RenderTarget &target : _renderTargets)
+        if (target.colour == texture)
+        {
+            INK_ERROR << "destroyTexture: this is a render target's texture; destroyRenderTarget() frees both";
+            return false;
+        }
+    if (_currentTexture == texture)
+        _currentTexture = {};
+    return _texturePool.remove(texture);
+}
+
+bool CPURenderer::destroyRenderTarget(RenderTargetHandle target)
+{
+    const RenderTarget *found = _renderTargets.find(target);
+    if (!found)
+        return false;
+    if (_passTarget == target)
+    {
+        INK_ERROR << "destroyRenderTarget: the open pass draws into it; end the pass first";
+        return false;
+    }
+    (void)_texturePool.remove(found->colour);
+    return _renderTargets.remove(target);
+}
+
+bool CPURenderer::destroyBuffer(BufferHandle buffer)
+{
+    return _buffers.remove(buffer);
+}
+
+bool CPURenderer::destroyCompute(ComputeHandle kernel)
+{
+    return _kernels.remove(kernel);
+}
+
+bool CPURenderer::destroyVertexBuffer(VertexBufferHandle buffer)
+{
+    if (_currentVertexBuffer == buffer)
+        _currentVertexBuffer = {};
+    return _vertexBufferPool3d.remove(buffer);
+}
+
+bool CPURenderer::destroyIndexBuffer(IndexBufferHandle buffer)
+{
+    if (_currentIndexBuffer == buffer)
+        _currentIndexBuffer = {};
+    return _indexBufferPool.remove(buffer);
 }
 
 bool CPURenderer::readPixels(RenderTargetHandle target, std::span<u8> rgba)
 {
-    if (!isValidHandle(target) || target.value() > _renderTargets.size())
+    RenderTarget *found = _renderTargets.find(target);
+    if (!found)
         return false;
-    RenderTarget &chosen = _renderTargets[target.value() - 1];
+    RenderTarget &chosen = *found;
     std::vector<u32> words(rgba.size() / 4);
     if (rgba.size() % 4 != 0 ||
         words.size() != static_cast<size_t>(chosen.frame->getWidth()) * static_cast<size_t>(chosen.frame->getHeight()))
@@ -593,19 +568,18 @@ void CPURenderer::endRenderPass()
     if (!_activeFrame)
         return;
     _activeFrame->flush();
-    if (_passTarget != 0)
+    if (RenderTarget *target = _renderTargets.find(_passTarget))
     {
         //! Into the target's texture, as the linear words this backend samples.
-        RenderTarget &target = _renderTargets[_passTarget - 1];
-        Texture &texture = _texturePool[target.colour.value() - 1][0];
-        target.frame->readColor({texture.data.data(), texture.data.size()});
+        Texture &texture = _texturePool[target->colour][0];
+        target->frame->readColor({texture.data.data(), texture.data.size()});
         const std::array<u8, 256> &decode = srgbToLinear();
         for (u32 &w : texture.data)
             w = (w & 0xFF000000u) | (static_cast<u32>(decode[(w >> 16u) & 0xFFu]) << 16u) |
                 (static_cast<u32>(decode[(w >> 8u) & 0xFFu]) << 8u) | decode[w & 0xFFu];
     }
     _activeFrame = _frameBufferManager.get();
-    _passTarget = 0;
+    _passTarget = {};
 }
 
 bool CPURenderer::_presentFrame()
@@ -676,12 +650,8 @@ struct VertexLighting
 
 const Texture *CPURenderer::_resolveTexture(TextureHandle handle) const
 {
-    // Handles are 1-based; anything else means "no texture".
-    if (!isValidHandle(handle) || handle.value() > _texturePool.size())
-        return nullptr;
-
-    const auto &mips = _texturePool[handle.value() - 1];
-    return mips.empty() ? nullptr : &mips[0];
+    const std::vector<Texture> *mips = _texturePool.find(handle);
+    return !mips || mips->empty() ? nullptr : &mips->front();
 }
 
 void CPURenderer::drawIndexed(u32 indexCount, u32 instanceCount)
@@ -689,14 +659,13 @@ void CPURenderer::drawIndexed(u32 indexCount, u32 instanceCount)
     if (!_activeFrame)
         return;
 
-    if (!isValidHandle(_currentVertexBuffer) || _currentVertexBuffer.value() > _vertexBufferPool3d.size())
+    const std::vector<gfx::Vertex3D> *boundVertices = _vertexBufferPool3d.find(_currentVertexBuffer);
+    const std::vector<u32> *boundIndices = _indexBufferPool.find(_currentIndexBuffer);
+    if (!boundVertices || !boundIndices)
         return;
 
-    if (!isValidHandle(_currentIndexBuffer) || _currentIndexBuffer.value() > _indexBufferPool.size())
-        return;
-
-    const auto &verts = _vertexBufferPool3d[_currentVertexBuffer.value() - 1];
-    const auto &indices = _indexBufferPool[_currentIndexBuffer.value() - 1];
+    const auto &verts = *boundVertices;
+    const auto &indices = *boundIndices;
 
     const Texture *texture = _resolveTexture(_currentTexture);
 
@@ -749,10 +718,11 @@ void CPURenderer::draw(u32 vertexCount, u32 instanceCount)
     if (!_activeFrame)
         return;
 
-    if (!isValidHandle(_currentVertexBuffer) || _currentVertexBuffer.value() > _vertexBufferPool3d.size())
+    const std::vector<gfx::Vertex3D> *boundVertices = _vertexBufferPool3d.find(_currentVertexBuffer);
+    if (!boundVertices)
         return;
 
-    const auto &verts = _vertexBufferPool3d[_currentVertexBuffer.value() - 1];
+    const auto &verts = *boundVertices;
 
     const Texture *texture = _resolveTexture(_currentTexture);
 

@@ -5,6 +5,7 @@
 #include <sstream>
 #include <vector>
 
+#include "aura/Renderer/Gpu/GpuTypes.h"
 #include "aura/aura.h"
 
 namespace aura3d
@@ -231,6 +232,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL VkDebugger::debugCallback(VkDebugUtilsMessageSeve
         INK_WARN << ss.str();
         break;
     case VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT:
+        gpu::countApiError();
         INK_ERROR << ss.str();
         break;
     default:

@@ -73,7 +73,7 @@ the bar non-hit-testable (`setHitTestVisible(false)`) so they drag.
 
 ## `IRenderer`: the interface every backend implements
 
-All four backends (Vulkan, OpenGL, Metal, CPU) implement the same
+All three backends (Vulkan, WebGPU, CPU) implement the same
 `aura3d::IRenderer` abstract class. Your game code is written once against
 this interface and never needs to know which backend is actually running.
 
@@ -94,7 +94,12 @@ r.createTextureFromFile(path);               // -> TextureHandle
 r.createTextureFromPixels(rgba, w, h);        // -> TextureHandle
 r.createCheckerboardTexture();                // -> TextureHandle (missing-asset fallback pattern)
 r.createSolidColorTexture(r, g, b, a);        // -> TextureHandle
+
+r.destroyMesh(mesh);                          // and destroyTexture, destroyMaterial, destroyBuffer,
+r.destroyTexture(texture);                    // destroyRenderTarget, destroyPipeline, destroyCompute
 ```
+A resource can be destroyed at any time, even in the frame that draws it: its
+memory goes once the GPU has finished the frames that may still use it.
 
 **Drawing**
 ```cpp
@@ -102,6 +107,7 @@ r.setCamera(camera);                          // view and projection for the dra
 r.drawMesh(meshHandle, materialHandle, model); // the primary 3D draw path, culled
 r.drawMeshes(items);                          // many {mesh, material, model} at once (threaded on Vulkan)
 r.drawBatch(vertices, indices, texture);      // unlit triangles, one draw call — see doc 7
+r.drawQuads(quads, texture);                  // unlit rectangles, 24 bytes each — see doc 7
 ```
 
 **State**
@@ -116,8 +122,8 @@ r.setGpuTimingEnabled(true);                  // profile builds; or "renderer": 
 if (const GpuTimingStats gpu = r.gpuTiming(); gpu.available)
     INK_INFO << "GPU " << gpu.frameMillis << " ms";
 ```
-The last frame the GPU finished, a few frames behind the CPU: Vulkan, OpenGL
-and Metal, in `AURA_PROFILE_FRAME` builds only, where it is on by default and
+The last frame the GPU finished, a few frames behind the CPU: Vulkan and
+WebGPU, in `AURA_PROFILE_FRAME` builds only, where it is on by default and
 logged as `[gpu]` beside the CPU phases. Any other build, and the software
 backend, report it unavailable, so the call needs no `#ifdef`.
 
@@ -127,8 +133,30 @@ resource kind, so a `TextureHandle` cannot be passed where a `MeshHandle` is
 expected — the compiler rejects it). A default-constructed handle (`{}`) is
 the sentinel for "nothing" / "failed to create"; `isValidHandle(handle)` tests
 for it. A default material draws with `Material{}`, a material without an
-albedo samples white, and `drawBatch(..., {})` draws with vertex color alone. Those defaults do not
-make stale handles safe after a renderer switch.
+albedo samples white, and `drawBatch(..., {})` draws with vertex color alone.
+
+A handle also carries a generation (`handle.slot()` and `handle.generation()`):
+destroying a resource makes every copy of its handle stale, and a stale handle
+names nothing, even after another resource takes its place. It behaves like
+`{}`: a draw with it uses the default, a call that needs it returns false. A
+backend switch (`Engine::switchBackend`) starts every table over, so handles
+from before the switch must not be kept either.
+
+### Errors
+
+Only startup throws: `Engine` (or `initialize()`) throws `AuraException` when
+no backend can run on the machine. After that, nothing in the API throws for a
+reason your app or the machine can cause:
+
+| What failed | What you get |
+|---|---|
+| A create call: bad arguments, no memory, a shader the driver rejects | An invalid handle, and a log line saying why |
+| A call on a stale or wrong handle, at the wrong point of the frame, or a feature `caps()` does not list | `false` or nothing, and a log line |
+| The window's surface (minimized, Android pausing, a resize the driver refused) | Frames skip the window until a later frame rebuilds it |
+| The GPU itself (a driver reset, a removed GPU) | `deviceLost()` turns true and frames stop; a new `Engine` is the way back |
+
+Check `isValidHandle()` on what a create call returns where failure is
+possible, as for any allocation.
 
 ## The run loop
 
@@ -272,46 +300,49 @@ RendererFactory::create(choice, details); // constructs it, falling back with a 
 
 If the requested backend was compiled in, it is used. Otherwise resolution
 tries the platform default first, then the available entries in
-**Vulkan → Metal → OpenGL → Software**. Availability here means compiled
-support, not successful device initialization. Platform defaults are:
+**Vulkan → WebGPU → Software**. Availability here means compiled support; a
+backend that is compiled in but cannot start on this machine (no driver, or one
+older than Vulkan 1.3) also hands over to the next, with a message that says
+why. Platform defaults are:
 
 | Platform | Default |
 |---|---|
-| WASM | OpenGL (WebGL2) |
-| macOS / iOS | Metal |
-| Android | Vulkan |
-| Other desktop platforms | Vulkan → OpenGL → Software |
+| WASM | WebGPU (the browser's) |
+| macOS / iOS | WebGPU (over Metal) |
+| Android | Vulkan → WebGPU |
+| Other desktop platforms | Vulkan → WebGPU → Software |
 
 `Engine::backend()` always reflects what's *actually* running, which may
 differ from what `settings.json` asked for — check it rather than assuming
 the requested string won.
 
-## Present modes (Vulkan)
+## Present modes
 
-`present.mode` maps to a Vulkan present mode via `aura3d::VSyncMode`:
+`present.mode` maps to a present mode via `aura3d::VSyncMode`:
 
 | Value | Behavior |
 |---|---|
-| `fifo` | Guaranteed supported by every Vulkan implementation; waits for the display, never tears. The default. |
+| `fifo` | Supported everywhere; waits for the display, never tears. The default. |
 | `fifo_relaxed` | Fifo, but presents immediately if the app is already late (reduces stutter under load; may tear). |
 | `immediate` | No sync — lowest latency, tearing possible. |
 | `mailbox` | Triple-buffered, low-latency, no tearing. |
 | `uncapped` | The best non-waiting mode the surface has: `immediate`, else `mailbox`, else `fifo`. |
 
-`fifo` is the only mode every Vulkan implementation is required to support.
-Requesting `fifo_relaxed`, `immediate`, or `mailbox` explicitly on a surface
+`fifo` is the only mode a Vulkan or WebGPU implementation is
+[required](https://docs.vulkan.org/refpages/latest/refpages/source/VkPresentModeKHR.html)
+to support. Requesting `fifo_relaxed`, `immediate`, or `mailbox` explicitly on a surface
 that doesn't support it logs a warning and falls back to `fifo`; `uncapped`
 silently tries its alternatives in order, since falling back is the whole point
 of asking for it.
 
-Vulkan uses the mode itself. OpenGL and Metal take only on/off from it
-(`fifo` and `fifo_relaxed` = on). The CPU backend does not wait for the
+Vulkan and WebGPU use the mode itself, except in a browser, which always waits
+for the display. The CPU backend does not wait for the
 display (Wayland aside, where the compositor's buffer hand-back paces it); a
 loop that renders continuously there wants `immediate` with a `present.fps_limit`.
 
 ## Switching backends at runtime
 
-`engine.switchBackend(aura3d::RendererChoice::OPENGL)` performs cleanup
+`engine.switchBackend(aura3d::RendererChoice::WEBGPU)` performs cleanup
 itself; do not clean up the active renderer before calling it.
 
 `Engine::switchBackend()`:
@@ -325,10 +356,47 @@ itself; do not clean up the active renderer before calling it.
   and UI views.
 
 ```cpp
-engine.switchBackend(aura3d::RendererChoice::OPENGL);
+engine.switchBackend(aura3d::RendererChoice::WEBGPU);
 IRenderer &r = engine.renderer();                  // re-fetch: it's a new object
 const TextureHandle tex = r.createTextureFromFile("crate.png");  // reload
 ```
+
+## How the Vulkan backend works
+
+It needs Vulkan 1.3 with timeline semaphores and
+[descriptor indexing](https://docs.vulkan.org/samples/latest/samples/extensions/descriptor_indexing/README.html),
+which is every current desktop driver and Android phones from about 2022. A GPU
+without them is passed over, and the engine moves on to WebGPU. Each technique
+has a module of its own under `Renderer/Vulkan/VkAura/`:
+
+| Technique | Module | What it buys | Reading |
+|---|---|---|---|
+| Dynamic rendering | `VulkanRenderer`, `VkWindowAttachments` | no render pass or framebuffer objects; a resize rebuilds images, never pipelines | [sample](https://docs.vulkan.org/samples/latest/samples/extensions/dynamic_rendering/README.html) |
+| Timeline semaphore | `VkTimelineQueue` | one counter tells when frames, uploads and deletions are done, in place of a fence each | [sample](https://docs.vulkan.org/samples/latest/samples/extensions/timeline_semaphore/README.html) |
+| Synchronization2 | `VkBarrier` | barriers name the exact stages that wait, and uploads travel with the frame in one `vkQueueSubmit2` | [guide](https://docs.vulkan.org/guide/latest/extensions/VK_KHR_synchronization2.html) |
+| Binary semaphores per swapchain image | `VkFrameSync` | a present never waits on a semaphore that is still in use | [guide](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html) |
+| Bindless textures | `VkDescriptorManager` | a draw changes push constants and nothing else | [sample](https://docs.vulkan.org/samples/latest/samples/extensions/descriptor_indexing/README.html) |
+| Threaded recording | `VkCommandRecordingContext` | a large `drawMeshes()` is recorded on every core | [sample](https://docs.vulkan.org/samples/latest/samples/performance/command_buffer_usage/README.html) |
+
+`"renderer": { "vulkan": { "validation": true } }` checks all of it with the
+[Khronos validation layer](https://vulkan.lunarg.com/doc/sdk/latest/linux/khronos_validation_layer.html).
+
+## How the WebGPU backend works
+
+One implementation of [WebGPU](https://www.w3.org/TR/webgpu/) covers what the
+Vulkan backend does not: [wgpu-native](https://github.com/gfx-rs/wgpu-native)
+over Metal, Direct3D 12, Vulkan or OpenGL in native builds, and the browser's
+own on the web. WebGPU tracks resource states itself, so this backend has no
+barriers or semaphores; its work goes into few, large uploads and few bind group
+changes ([best practices](https://toji.dev/webgpu-best-practices/)).
+
+What differs from Vulkan:
+
+- `renderer.msaa` is 4 or off, the only count the standard promises.
+- `updateBuffer()` takes offsets and sizes in multiples of 4 bytes.
+- In a browser `readPixels()` and `readBuffer()` return false, because nothing
+  there may block, and a shader that does not compile is logged instead of
+  refused.
 
 ## Software (CPU) backend notes
 

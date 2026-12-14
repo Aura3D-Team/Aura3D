@@ -73,7 +73,7 @@ class Menu final : public Box
  * @brief A closed list that opens over whatever is below it.
  *
  * @code
- * auto& backend = row.add<Dropdown>(std::vector<std::string>{"Vulkan", "OpenGL", "CPU"});
+ * auto& backend = row.add<Dropdown>(std::vector<std::string>{"Vulkan", "WebGPU", "CPU"});
  * backend.selected = 0;
  * backend.selected.changed().connect([&](int i) { switchBackend(i); });
  * @endcode

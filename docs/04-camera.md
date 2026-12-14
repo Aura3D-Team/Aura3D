@@ -7,8 +7,9 @@ convention to target.
 
 ## Clip space — handled automatically
 
-Vulkan uses `[0,1]` depth and Y-down NDC; OpenGL uses `[-1,1]` depth and
-Y-up. `RendererFactory::create` calls `Camera::setClipSpace(...)` for you as
+Vulkan and WebGPU use `[0,1]` depth, the software rasterizer `[-1,1]`
+(`ClipSpace::OpenGL`, after the API that made it common). Y is up in all of
+them, since the Vulkan backend flips its viewport. `RendererFactory::create` calls `Camera::setClipSpace(...)` for you as
 part of constructing a backend, matching whatever one actually ended up
 active — so this is handled whether you go through `Engine`, through
 `Engine::switchBackend`, or construct a renderer from the factory yourself.

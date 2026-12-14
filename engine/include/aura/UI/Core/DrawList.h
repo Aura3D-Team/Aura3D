@@ -18,8 +18,8 @@
  *
  * A widget says "a rounded rectangle here, this text there" and stops. It
  * never sees a vertex, a texture binding or a render pass, which is the
- * property that keeps the widget layer identical on Vulkan, OpenGL, Metal and
- * the software rasterizer -- and testable with no GPU at all, since a DrawList
+ * property that keeps the widget layer identical on Vulkan, WebGPU and the
+ * software rasterizer -- and testable with no GPU at all, since a DrawList
  * is just data.
  *
  * @code

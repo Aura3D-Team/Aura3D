@@ -24,15 +24,13 @@ namespace
 
 void testClipSpaceMapping()
 {
-    // Vulkan and Metal rasterise a [0,1] depth range; OpenGL and the software
-    // rasteriser use [-1,1]. Camera picks its glm builder (_ZO vs _NO) from
+    // Vulkan and WebGPU rasterise a [0,1] depth range; the software rasteriser
+    // uses [-1,1]. Camera picks its glm builder (_ZO vs _NO) from
     // this, so the two must agree with what the backend actually does.
     AURA_CHECK(RendererFactory::clipSpaceFor(RendererChoice::VULKAN) == Camera::ClipSpace::Vulkan,
                "Vulkan renders a [0,1] depth range");
-    AURA_CHECK(RendererFactory::clipSpaceFor(RendererChoice::METAL) == Camera::ClipSpace::Vulkan,
-               "Metal renders a [0,1] depth range");
-    AURA_CHECK(RendererFactory::clipSpaceFor(RendererChoice::OPENGL) == Camera::ClipSpace::OpenGL,
-               "OpenGL renders a [-1,1] depth range");
+    AURA_CHECK(RendererFactory::clipSpaceFor(RendererChoice::WEBGPU) == Camera::ClipSpace::Vulkan,
+               "WebGPU renders a [0,1] depth range");
     AURA_CHECK(RendererFactory::clipSpaceFor(RendererChoice::SOFTWARE) == Camera::ClipSpace::OpenGL,
                "the software rasteriser renders a [-1,1] depth range");
 }
@@ -43,8 +41,7 @@ void testResolveLandsOnSomethingAvailable()
     // actually contains -- that promise is what lets create() degrade instead
     // of throwing, and what lets a settings.json written for one platform run
     // on another.
-    constexpr RendererChoice kAll[] = {RendererChoice::VULKAN, RendererChoice::METAL, RendererChoice::OPENGL,
-                                       RendererChoice::SOFTWARE};
+    constexpr RendererChoice kAll[] = {RendererChoice::VULKAN, RendererChoice::WEBGPU, RendererChoice::SOFTWARE};
 
     for (const RendererChoice choice : kAll)
     {

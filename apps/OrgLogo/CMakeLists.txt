@@ -11,11 +11,5 @@ target_link_libraries(OrgLogo
     Aura3D::Aura3D
 )
 
-# Stage settings.json + resources/ next to the binary, and compile the Vulkan
-# GLSL sources to SPIR-V when a shader compiler is available.
+# settings.json, resources/ and the engine's shaders, next to the binary.
 aura_copy_assets(OrgLogo)
-
-aura_compile_shaders(OrgLogo
-    ${PROJECT_SOURCE_DIR}/resources/shaders/vulkan
-    $<TARGET_FILE_DIR:OrgLogo>/resources/shaders/vulkan
-)

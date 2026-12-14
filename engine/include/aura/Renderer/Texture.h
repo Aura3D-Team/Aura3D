@@ -13,8 +13,8 @@ enum class TextureFormat : u8
     Rgba8Unorm,  //!< Sampled as stored: normal, roughness and other data maps.
     Rgba8Srgb,   //!< sRGB-encoded colour, decoded to linear when sampled: photos, albedo.
     Rgba16Float, //!< IEEE half floats, four per texel: HDR images. The software backend clamps them to [0, 1].
-    Depth, //!< A render target's depth alone, sampled as depth (nearest, clamped); the backend's format, 24 bits or
-           //!< more.
+    Depth,       //!< A render target's depth alone, sampled as depth (nearest, clamped), 32 bits on the GPU backends.
+    Coverage8,   //!< One linear byte, sampled as (1, 1, 1, coverage): glyphs. One level, never a render target.
 };
 
 enum class TextureFilter : u8
@@ -39,6 +39,8 @@ struct SamplerDesc
     TextureWrap wrapU = TextureWrap::Repeat;
     TextureWrap wrapV = TextureWrap::Repeat;
     f32 maxAnisotropy = 1.0f; //!< 1 is off; clamped to what the device supports.
+
+    bool operator==(const SamplerDesc &) const = default;
 };
 
 struct TextureDesc

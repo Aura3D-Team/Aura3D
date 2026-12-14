@@ -14,9 +14,8 @@
  */
 #define RENDERER_LIST                                                                                                  \
     X(SOFTWARE)                                                                                                        \
-    X(OPENGL)                                                                                                          \
-    X(VULKAN)                                                                                                          \
-    X(METAL)
+    X(WEBGPU)                                                                                                          \
+    X(VULKAN)
 
 namespace aura3d
 {
@@ -33,8 +32,10 @@ enum class RendererChoice
 
 /**
  * @brief Converts a string representation to a RendererChoice enum.
- * * Case-insensitive. Also maps "CPU" to RendererChoice::SOFTWARE.
- * * @param[in] s The input string to parse.
+ *
+ * Case-insensitive. Also takes "CPU" for SOFTWARE and "WGPU" for WEBGPU.
+ *
+ * @param[in] s The input string to parse.
  * @param[out] out The destination enum variable.
  * @return true If the string matches a known backend, false otherwise.
  */
@@ -59,6 +60,11 @@ inline bool RendererChoiceFromString(const std::string &s, RendererChoice &out)
         out = RendererChoice::SOFTWARE;
         return true;
     }
+    if (up == "WGPU")
+    {
+        out = RendererChoice::WEBGPU;
+        return true;
+    }
 
     return false;
 }
@@ -74,12 +80,10 @@ inline const char *RendererChoiceToString(RendererChoice c)
     {
     case RendererChoice::SOFTWARE:
         return "SOFTWARE";
-    case RendererChoice::OPENGL:
-        return "OPENGL";
+    case RendererChoice::WEBGPU:
+        return "WEBGPU";
     case RendererChoice::VULKAN:
         return "VULKAN";
-    case RendererChoice::METAL:
-        return "METAL";
     }
     return "UNKNOWN";
 }

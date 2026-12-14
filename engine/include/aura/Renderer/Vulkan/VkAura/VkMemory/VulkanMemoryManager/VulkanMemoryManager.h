@@ -65,9 +65,8 @@ class VulkanMemoryManager
     [[nodiscard]] AllocatedBuffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkSharingMode sharingMode,
                                                VmaMemoryUsage memoryUsage, VmaAllocationCreateFlags extraFlags = 0);
 
-    [[nodiscard]] AllocatedBuffer createUploadBuffer(VkDeviceSize size, VkSharingMode sharingMode);
-    [[nodiscard]] AllocatedBuffer createDeviceLocalBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
-                                                          VkSharingMode sharingMode);
+    [[nodiscard]] AllocatedBuffer createUploadBuffer(VkDeviceSize size);
+    [[nodiscard]] AllocatedBuffer createDeviceLocalBuffer(VkDeviceSize size, VkBufferUsageFlags usage);
 
     void destroyBuffer(AllocatedBuffer &buffer);
 

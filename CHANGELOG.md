@@ -2,6 +2,83 @@
 
 All notable changes to Aura3D are documented in this file.
 
+## [1.0.0-rc.1]
+
+The first release candidate of 1.0: from 1.0.0 the public API follows Semantic Versioning (docs/18). Resources can be
+destroyed, every handle carries a generation, and the error model is settled. 0.13.0 was never released on its own; its
+changes are part of this release: WebGPU replaces the OpenGL and Metal backends, and the Vulkan backend moves to Vulkan
+1.3.
+
+Needs libwma 1.0.0-rc.1. Run by hand before this tag: Linux (Vulkan, WebGPU, software, on X11 and Wayland). Built but not
+run: Windows, macOS, iOS, Android, WebAssembly.
+
+### Added
+
+- WebGPU backend (`RendererChoice::WEBGPU`, `"renderer": { "api": "webgpu" }`): Metal on macOS and iOS, the browser's WebGPU on the web, and Direct3D 12, Vulkan or OpenGL elsewhere. It has PBR, instancing, render targets, depth maps, compute and indirect draws, custom pipelines, 4x MSAA and GPU timing. Native builds download [wgpu-native](https://github.com/gfx-rs/wgpu-native), pinned by hash; see docs/10.
+- `AURA_ENABLE_WEBGPU` and `AURA_HAS_WEBGPU`.
+- WGSL is the only shader language: `aura_add_shaders()` makes an `aura3d::Shader` (WGSL, plus SPIR-V from naga for Vulkan) for `PipelineDesc::vertex` and `fragment` and `ComputeDesc::shader`; `PipelineDesc::depthTextures`.
+- Android builds carry WebGPU too, for phones older than Vulkan 1.3.
+- `IRenderer::drawQuads(quads, texture, space)` and `gfx::Quad`: rectangles and sprites as 24-byte instances, against the 168 bytes `drawBatch()` spends on a quad. Vulkan and WebGPU draw each as an instanced four-vertex strip; the software backend expands them into a `drawBatch()`, as `gfx::expandQuads()`. `gfx::packColor()` stores a linear colour as sRGB8, `gfx::packSize()` a size as two f16, `gfx::packUv()` a texture rectangle with every texel edge of a power-of-two texture exact.
+- `IRenderer::allocateQuads(count)`: quads written straight into the frame's arena, which `drawQuads()` then draws without a copy.
+- Destroying resources: `destroyMesh()`, `destroyMaterial()`, `destroyTexture()`, `destroyRenderTarget()`, `destroyBuffer()`, `destroyPipeline()`, `destroyCompute()`, `destroyVertexBuffer()` and `destroyIndexBuffer()`. A resource may be destroyed in the frame that draws it: Vulkan frees it once the timeline passes the frames that may use it, WebGPU once its submitted work is done.
+- `Handle::slot()` and `Handle::generation()`, and `HandleTable`, the generational store behind every renderer resource. A destroyed resource's handle names nothing afterwards, even once another resource takes its slot.
+- `IRenderer::deviceLost()`: the GPU is gone for good and frames have stopped, on every backend.
+- `IRenderer::settings()`: the settings `initialize()` was given.
+- `AURA_VERSION_PRERELEASE`, and `AURA_VERSION_STRING` with the pre-release part (`"1.0.0-rc.1"`).
+- docs/18-stability-and-support.md: what the version number promises, the public API, deprecation, and the platforms and GPUs supported.
+- `AURA_BUILD_FUZZERS` and `tests/fuzz`: fuzz targets for the glTF, image, OBJ and audio loaders, libFuzzer binaries with Clang and a seed-and-mutation driver otherwise. The `linux-asan` preset builds and runs them.
+- `AURA_SANITIZE` (`thread`, or `address,undefined`) and the `linux-tsan` and `linux-asan` presets; see docs/code-quality.md#sanitizers.
+- `apps/Bench` reports `median_record_ms`, the time spent filling and recording the quads, which a slow present path does not hide. `AURA_BENCH_PATH=expanded` draws through the `drawBatch()` fallback for comparison.
+
+### Changed
+
+- **Breaking:** the Vulkan backend needs Vulkan 1.3 with timeline semaphores and descriptor indexing. A GPU without them is passed over with a message, and the engine goes on to WebGPU.
+- Vulkan: dynamic rendering replaces render passes and framebuffers, so a resize rebuilds images and no pipeline.
+- Vulkan: one timeline semaphore replaces the fences of frames, uploads and deferred deletion. Binary semaphores are kept only for the swapchain, one per image.
+- Vulkan: synchronization2 barriers, and uploads submitted together with the frame that uses them.
+- **Breaking:** a web page has to request a WebGPU device and set `Module.preinitializedWebGPUDevice` before it loads the module. `index.html` does.
+- On the web `readPixels()` and `readBuffer()` return false.
+- `renderer.api` falls back in the order Vulkan, WebGPU, software. `"opengl"` and `"metal"` log a warning and pick the default.
+- AuraUI draws through `drawQuads()`: 24 bytes a quad, against four vertices and a re-sent index buffer. Colours are packed once per command, and a quad past 2048 device pixels goes out as two so its size stays exact.
+- `apps/Bench` writes its quads with `allocateQuads()`; `AURA_BENCH_API=webgpu|software` picks the backend. Sandbox's sprite and OrgLogo's orb are `drawQuads()` quads.
+- WebGPU: consecutive batches with the same transform share one uniform and keep their bind group set.
+- `tests/benchmark_runtime <api> ...` fails (exit 8) when the engine fell back to another backend, instead of passing on it. `benchmark_runtime <api> quads` checks the instanced path against the expansion.
+- Vulkan: `createBuffer()` buffers are device-local; `updateBuffer()` between frames goes through the upload batch instead of waiting for the GPU, and `readBuffer()` copies out.
+- Vulkan: a pass records inline. With workers it executes their secondary buffers where they were recorded (`VK_KHR_maintenance7`), or records into secondary buffers throughout on a device without it.
+- Vulkan: the GPU is chosen among those that can present to the window, so a laptop's other GPU is taken instead of the backend failing.
+- Vulkan opens `libvulkan.so` at run time on Android too.
+- **Breaking:** `createMaterial()` before `initialize()` returns an invalid handle on the GPU backends, as the other create calls do.
+- `gpu::apiErrors()`: the errors Vulkan's validation and WebGPU have reported. `benchmark_runtime <api> arena` times the frame arena.
+- **Breaking:** requires libwma 1.0.0-rc.1 (`find_package(wma 1.0.0)`); libwma's API is 0.12.0's.
+- **Breaking:** `IGpuBackend` create calls take the handle to create at, and backends implement `destroy()`; `IRenderer` implementations add `destroyTexture()`, `destroyVertexBuffer()` and `destroyIndexBuffer()`. Only for code that implements a backend or a renderer, which docs/18 does not count as public API.
+- A lost Vulkan device no longer throws out of `beginFrame()` or `endFrame()`: the frame is dropped and `deviceLost()` turns true, as on WebGPU.
+- Nothing below `Engine` reads the `AuraSettings` singleton: the Vulkan backend, `IRenderer::run()` and `UIView` use the settings `initialize()` was given.
+- docs/16 describes the WGSL interface every backend shares; docs/01 asks for naga instead of `glslc`.
+
+### Removed
+
+- **Breaking:** the OpenGL and Metal backends, `RendererChoice::OPENGL` and `METAL`, `AURA_ENABLE_OPENGL` and `AURA_ENABLE_METAL`, and the GLSL and MSL fields of `PipelineDesc` and `ComputeDesc`. Give WebGPU the same shader in WGSL; docs/16 lists the bindings.
+- **Breaking:** `IRenderer::clipCorrection()`. Render targets have the same orientation on every backend, so drop the factor.
+- `vendor/glad`, `vendor/KHR` and `vendor/metal-cpp`.
+
+### Fixed
+
+- `AssetLoader::poll()`: a callback that threw dropped the callbacks finished with it, and `pending()` never reached zero again. They now wait for the next `poll()`.
+- `benchmark_runtime`'s checks wait for a window that is not ready for a frame, instead of skipping it.
+- `resizeRenderTarget()` inside a frame destroyed images the frame had recorded; it now returns false there.
+- `handleWindowChanges()` threw when the swapchain could not be rebuilt, rebuilt it under a frame being recorded, and built a zero-sized one for a minimized window. It now marks the surface lost, and waits for a frame between frames.
+- A material made before `initialize()` shifted every later material by one, past the end of the backend's on WebGPU.
+- A normal, metallic-roughness or emissive map that is drawn as white (a depth map, or a texture past what the shaders tell apart) no longer keeps its flag, which bent the normals.
+- Vulkan: running out of memory for a buffer threw instead of returning an invalid handle. WebGPU took the error object it then gets for a buffer or a texture as a success.
+- Vulkan: `drawIndirectFirstInstance` is turned on, so a `DrawIndexedIndirect::firstInstance` other than 0 is defined.
+- Vulkan: the queue was made from a family chosen without the window's surface, which could differ from the one its command pools were made for.
+- WebGPU: the device-lost flag was written from the callback's thread without synchronization.
+- WebGPU: a surface with no area (minimized) is no longer configured at zero size.
+- The Android build linked Vulkan 1.3 entry points the NDK does not export.
+- `AuraUIDemo --smoke-test` looked for a four-entry backend dropdown, which has had three since OpenGL and Metal went.
+- Tests: `test_gpu_renderer` (headless, a scripted backend) and `test_gpu_backends` (Vulkan under validation and WebGPU, against `AURA_TEST_DISPLAY`) guard the above.
+- The tests link with `AURA_ENABLE_CPU=OFF`.
+
 ## [0.12.0]
 
 Needs libwma 0.12.0.

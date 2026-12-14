@@ -130,7 +130,7 @@ void VkTimestampQuery::writeBegin(VkCommandBuffer commandBuffer, u32 frameSlot) 
 
     //! TOP_OF_PIPE: the timestamp is written as soon as the GPU reaches this
     //! command, which is the frame's true start on the device timeline.
-    vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, _queryPool, first);
+    vkCmdWriteTimestamp2(commandBuffer, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, _queryPool, first);
 
     _slotPending[frameSlot] = 1;
 }
@@ -148,8 +148,8 @@ void VkTimestampQuery::writeEnd(VkCommandBuffer commandBuffer, u32 frameSlot) no
     //! BOTTOM_OF_PIPE: written only once every preceding command has fully
     //! completed, which is what makes the difference the frame's GPU duration
     //! rather than the time to the last command being *issued*.
-    vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, _queryPool,
-                        frameSlot * kQueriesPerSlot + 1);
+    vkCmdWriteTimestamp2(commandBuffer, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, _queryPool,
+                         frameSlot * kQueriesPerSlot + 1);
 }
 
 void VkTimestampQuery::resolve(u32 frameSlot) noexcept
@@ -167,7 +167,7 @@ void VkTimestampQuery::resolve(u32 frameSlot) noexcept
     std::array<u64, kQueriesPerSlot> ticks{};
 
     /*
-     * No WAIT_BIT. The caller has already waited on this slot's fence, so the
+     * No WAIT_BIT. The caller has already waited for this slot's last submission, so the
      * results are there; asking Vulkan to block would only turn a driver hiccup
      * into a stall inside the profiler. VK_NOT_READY comes back instead, and is
      * counted rather than waited out.

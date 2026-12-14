@@ -92,6 +92,7 @@ struct Texture
     AlignedVector<u8> coverage;
     i32 width;
     i32 height;
+    TextureFormat format = TextureFormat::Rgba8Unorm; //!< What updateTextureRegion() is handed.
     //! This level and the levels - 1 Textures stored right after it form a mip chain, each half the size.
     u32 levels = 1;
     //! Clamp and bilinear unless createTexture() asked otherwise; every level of a chain carries the same.

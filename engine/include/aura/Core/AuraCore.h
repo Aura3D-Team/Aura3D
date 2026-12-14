@@ -5,7 +5,7 @@
 
 /*
  * Not GLM_FORCE_DEPTH_ZERO_TO_ONE: backends disagree on clip-space depth
- * (Vulkan wants [0,1], OpenGL/software want [-1,1]) and the choice is made at
+ * (Vulkan and WebGPU want [0,1], software wants [-1,1]) and the choice is made at
  * runtime by switchBackend(), so a compile-time global can't be right for
  * both. Camera::setClipSpace() instead picks perspectiveRH_ZO vs _NO per
  * projection, from the live backend.
@@ -26,8 +26,7 @@ namespace gfx
 
 /**
  * @struct TransformUBO
- * @brief Uniform buffer object (UBO).
- * Reference to 'layout(set = 0, binding = 0) uniform' in shader.
+ * @brief The three matrices IRenderer::setTransform() takes; Camera::buildUBO() makes them.
  */
 struct TransformUBO
 {
@@ -86,10 +85,10 @@ struct MaterialUniforms
     float roughness = 1.0f;
     float metallic = 0.0f;
     u32 maps = 0; //! Which of the k*Map textures are bound.
-    //! Bindless indices on Vulkan; the other backends bind these to texture units 1-3 instead.
-    u32 normalMap = 0;
-    u32 metallicRoughnessMap = 0;
-    u32 emissiveMap = 0;
+    //! Where Vulkan's bindless tables keep each map (see engine/shaders/bindless.wgsl); WebGPU binds them instead.
+    u32 normalRef = 0;
+    u32 metallicRoughnessRef = 0;
+    u32 emissiveRef = 0;
     u32 _pad[3] = {};
 };
 static_assert(sizeof(MaterialUniforms) == 64, "std430 layout of the material table");

@@ -21,7 +21,7 @@ leaves the layer beneath it standing.
 | built-in | the schema | — |
 | code | `AuraConfig` | `config.set(setting::windowWidth, 1024)` |
 | file | `settings.json` | `{ "window": { "width": 800 } }` |
-| platform file | `settings.<linux\|windows\|macos\|ios\|android\|wasm>.json` beside it, only the keys that differ | `{ "renderer": { "api": "opengl" } }` |
+| platform file | `settings.<linux\|windows\|macos\|ios\|android\|wasm>.json` beside it, only the keys that differ | `{ "renderer": { "api": "webgpu" } }` |
 | environment | `AURA_` + the path in capitals, dots as `__` | `AURA_WINDOW__WIDTH=800` |
 | command line | `--set path=value`, after `config.arguments(argc, argv)` | `--set window.width=800` |
 | runtime | `settings->set(key, value)` | — |
@@ -88,7 +88,7 @@ aura3d::AuraConfig config;
 config.set(aura3d::setting::windowTitle, "Viewer")
       .set(aura3d::setting::windowWidth, 1024)
       .set(aura3d::setting::windowBackend, wma::WindowBackend::SDL3)
-      .set(aura3d::setting::rendererApi, "opengl");
+      .set(aura3d::setting::rendererApi, "webgpu");
 
 Engine engine(config);   // ships as one binary; no settings.json to lose
 ```

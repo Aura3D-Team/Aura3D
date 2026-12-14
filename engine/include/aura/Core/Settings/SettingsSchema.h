@@ -48,14 +48,14 @@
            ("fifo", "fifo_relaxed", "mailbox", "immediate", "uncapped"),                                               \
            "How frames reach the display. `fifo` waits for it and never tears; `fifo_relaxed` may tear when late; "    \
            "`mailbox` does not wait and does not tear; `immediate` does not wait; `uncapped` is the best of those "    \
-           "the surface has. OpenGL and Metal only take wait or no wait from it.")                                     \
+           "the surface has. A browser always waits.")                                                                 \
     INT(presentFpsLimit, "present.fps_limit", 0, 0, 1000,                                                              \
         "Frame cap for the modes that do not wait for the display. 0 is uncapped.")                                    \
                                                                                                                        \
-    CHOICE(rendererApi, "renderer.api", "auto", ("auto", "vulkan", "opengl", "metal", "software"),                     \
+    CHOICE(rendererApi, "renderer.api", "auto", ("auto", "vulkan", "webgpu", "software"),                              \
            "Graphics API. `auto` is the platform's best; one that is unavailable falls back with a warning.")          \
     INT(rendererMsaa, "renderer.msaa", 1, 0, 64,                                                                       \
-        "MSAA sample count, clamped to what the device supports; 1 is off. Vulkan only.")                              \
+        "MSAA sample count, clamped to what the device supports; 1 is off. WebGPU has 4 or off.")                      \
     INT(rendererFramesInFlight, "renderer.frames_in_flight", 2, 1, 8,                                                  \
         "Frames the CPU may record ahead of the GPU. Vulkan only.")                                                    \
     BOOL_BUILD(rendererGpuTiming, "renderer.gpu_timing", kProfileFrameBuild, "on in AURA_PROFILE_FRAME builds",        \

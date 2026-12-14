@@ -9,7 +9,7 @@ name: Release
 # toolchains/ABIs -- there is no single artifact that covers all five (see
 # docs/10-platform-builds.md).
 #
-# iOS is intentionally absent: ci.yml builds it to prove the Metal backend
+# iOS is intentionally absent: ci.yml builds it to prove the WebGPU backend
 # compiles for the device, but a distributable .app needs a signing identity
 # this workflow does not hold.
 
@@ -28,7 +28,7 @@ permissions:
 
 env:
   # Same commit as ci.yml's WMA_REF; bump both with cmake/Dependencies.cmake's wma version.
-  WMA_REF: 3d838eb20f62aca5edb0115d6a33a569942fbc22 # 0.12.0
+  WMA_REF: 6492d90d569d6baf7818d43528c7371c07ebdf85 # 1.0.0-rc.1
 
 jobs:
   create-release:
@@ -64,10 +64,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A tag with a pre-release part (v1.0.0-rc.1) makes a pre-release: https://semver.org/#spec-item-9
+          PRERELEASE=()
+          [[ "${{ github.ref_name }}" == *-* ]] && PRERELEASE=(--prerelease)
           gh release create "${{ github.ref_name }}" \
             --title "${{ github.ref_name }}" \
             --notes-file release_notes.md \
-            --draft
+            --draft "${PRERELEASE[@]}"
 
   linux-release:
     name: Package Linux
@@ -148,6 +151,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set up naga
+        uses: ./.github/actions/setup-naga
 
       - name: Configure
         # Mirrors ci.yml's android-build job -- see its Configure step for why
@@ -291,9 +297,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
 
-    # Metal-only, arm64: cmake/Platform.cmake forces AURA_ENABLE_METAL ON and
-    # Vulkan/OpenGL OFF on APPLE. See ci.yml's macos-build job, whose dependency
-    # chain this mirrors.
+    # WebGPU over Metal, arm64: cmake/Platform.cmake forces Vulkan OFF on APPLE.
+    # See ci.yml's macos-build job, whose dependency chain this mirrors.
     steps:
       - name: Checkout Aura3D
         uses: actions/checkout@v4
@@ -381,10 +386,9 @@ jobs:
         # written to a sibling file and moved over libaura3d.a afterwards,
         # since an archive cannot be both an input and the -o target.
         #
-        # Nothing Metal-specific is merged: Metal/QuartzCore/Foundation are
-        # system frameworks, linked by the consumer (Aura3DConfig.cmake carries
-        # the -framework flags through the exported target), and metal-cpp is
-        # header-only.
+        # wgpu-native is not merged: `cmake --install` puts it beside this
+        # library, and Aura3DConfig.cmake links it along with the Metal,
+        # QuartzCore and Foundation frameworks it needs.
         run: |
           FAT_LIB="stage/aura3d-macos-arm64/lib/libaura3d_macos_arm64.a"
 
@@ -450,6 +454,11 @@ jobs:
 
       - name: Setup Ninja
         uses: seanmiddleditch/gha-setup-ninja@v4
+
+      - name: Point cargo at MSVC's linker
+        # cmake builds naga with cargo, whose rustc runs the first link.exe on PATH: bash puts Git's (a coreutils
+        # command) ahead of MSVC's. https://doc.rust-lang.org/cargo/reference/config.html#targettriplelinker
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$(cygpath -m "$VCToolsInstallDir")/bin/Hostx64/x64/link.exe" >> "$GITHUB_ENV"
 
       - name: Install dependencies (vcpkg)
         # windows-latest ships vcpkg preinstalled at $VCPKG_INSTALLATION_ROOT.
@@ -557,8 +566,8 @@ jobs:
 
           # This staged Aura3D-deps-<tag>.cmake no longer needs to find wma/ink
           # separately -- their code is now inside aura3d.lib. Leave
-          # Vulkan/OpenGL/Threads find_dependency calls alone; those stay
-          # external. Does not touch cmake/Aura3D-deps.cmake.in, so a
+          # the Vulkan/Threads find_dependency calls alone; those stay
+          # external, and so does wgpu-native, which is installed beside it. Does not touch cmake/Aura3D-deps.cmake.in, so a
           # normal (non-release) `cmake --install` elsewhere is unaffected.
           DEPS="stage/aura3d-windows-x86_64/lib/cmake/Aura3D/Aura3D-deps-windows_amd64.cmake"
           sed -i '/find_dependency(wma)/d;/find_dependency(ink)/d' "$DEPS"

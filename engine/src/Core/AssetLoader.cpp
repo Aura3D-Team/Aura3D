@@ -1,6 +1,8 @@
 #include "aura/Core/AssetLoader.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <iterator>
 #include <memory>
 #include <utility>
 
@@ -68,15 +70,27 @@ usize AssetLoader::poll()
         const std::scoped_lock lock(_mutex);
         ready.swap(_done);
     }
-    //! Outside the lock: a callback may submit more work.
-    for (const std::function<void()> &callback : ready)
-        if (callback)
-            callback();
+    usize handed = 0;
+    try
     {
-        const std::scoped_lock lock(_mutex);
-        _pending -= ready.size();
+        //! Outside the lock: a callback may submit more work.
+        while (handed < ready.size())
+            if (const std::function<void()> callback = std::move(ready[handed++]))
+                callback();
     }
-    return ready.size();
+    catch (...)
+    {
+        //! The callback that threw counts as handed back; the ones after it go back to the front of the queue, in
+        //! their order, for the next poll(), instead of being lost with pending() never reaching zero.
+        const std::scoped_lock lock(_mutex);
+        _pending -= handed;
+        _done.insert(_done.begin(), std::make_move_iterator(ready.begin() + static_cast<std::ptrdiff_t>(handed)),
+                     std::make_move_iterator(ready.end()));
+        throw;
+    }
+    const std::scoped_lock lock(_mutex);
+    _pending -= handed;
+    return handed;
 }
 
 usize AssetLoader::pending() const

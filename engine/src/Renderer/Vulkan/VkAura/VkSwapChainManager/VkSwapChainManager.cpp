@@ -81,11 +81,11 @@ VkExtent2D *VkSwapChainManager::getExtent2D()
 }
 
 void VkSwapChainManager::createSwapChain(wma::WindowDetails *windowDetails, VkSurfaceKHR surface,
-                                         VkDeviceManager *vkDeviceManager, u32 layerCount, bool transparent)
+                                         VkDeviceManager *vkDeviceManager, VSyncMode presentMode, u32 layerCount,
+                                         bool transparent)
 {
     _choosedSurfaceFormat = _chooseSwapSurfaceFormat(_swapChainSupportDetails.formats);
-    _choosedPresentMode =
-        _chooseSwapPresentMode(_swapChainSupportDetails.presentModes, AuraSettings::get()->presentMode());
+    _choosedPresentMode = _chooseSwapPresentMode(_swapChainSupportDetails.presentModes, presentMode);
     _choosedExtent = chooseSwapExtent(_swapChainSupportDetails.capabilities, windowDetails);
     _outOfDate = false;
     _unverified = true;
@@ -188,9 +188,19 @@ void VkSwapChainManager::createSwapChain(wma::WindowDetails *windowDetails, VkSu
             }
     _swapChainCreateInfo.presentMode = _choosedPresentMode;
     _swapChainCreateInfo.clipped = VK_TRUE;
-    _swapChainCreateInfo.oldSwapchain = VK_NULL_HANDLE;
 
-    VK_RESULT_CHECK(vkCreateSwapchainKHR(*vkDeviceManager->getDevice(), &_swapChainCreateInfo, nullptr, &_swapChain));
+    //! Handing over the old swapchain lets the driver reuse its images and keeps the surface showing the last frame
+    //! meanwhile. It is retired by the call whether or not the call succeeds, so it is destroyed either way.
+    //! https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html#VkSwapchainCreateInfoKHR
+    const VkSwapchainKHR retired = std::exchange(_swapChain, VK_NULL_HANDLE);
+    _swapChainCreateInfo.oldSwapchain = retired;
+    const VkResult created = vkCreateSwapchainKHR(*_device, &_swapChainCreateInfo, nullptr, &_swapChain);
+    vkDestroySwapchainKHR(*_device, retired, nullptr);
+    _swapChainImages.clear();
+    _swapChainCreateInfo.oldSwapchain = VK_NULL_HANDLE;
+    if (created != VK_SUCCESS)
+        _swapChain = VK_NULL_HANDLE;
+    VK_RESULT_CHECK(created);
 
     vkGetSwapchainImagesKHR(*_device, _swapChain, &imageCount, nullptr);
     const std::string summary = std::format(
@@ -244,13 +254,13 @@ u32 VkSwapChainManager::acquireNextImage(VkSemaphore imageSemaphore, wma::Window
     return imageIndex;
 }
 
-bool VkSwapChainManager::presentBackToSwapChain(VkQueue queue, VkSemaphore *renderFinishedSemaphore,
-                                                const u32 &imageIndex, wma::WindowFlags *windowFlags)
+bool VkSwapChainManager::presentBackToSwapChain(VkQueue queue, VkSemaphore renderFinishedSemaphore, u32 imageIndex,
+                                                wma::WindowFlags *windowFlags)
 {
     VkPresentInfoKHR presentInfo = {};
     presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     presentInfo.waitSemaphoreCount = 1;
-    presentInfo.pWaitSemaphores = renderFinishedSemaphore;
+    presentInfo.pWaitSemaphores = &renderFinishedSemaphore;
     presentInfo.swapchainCount = 1;
     presentInfo.pSwapchains = &_swapChain;
     presentInfo.pImageIndices = &imageIndex;
@@ -299,58 +309,6 @@ bool VkSwapChainManager::matchesSurface(VkPhysicalDevice physicalDevice, VkSurfa
 
     const VkExtent2D wanted = chooseSwapExtent(capabilities, drawable);
     return wanted.width == _choosedExtent.width && wanted.height == _choosedExtent.height;
-}
-
-void VkSwapChainManager::transitionImageLayout(VkCommandBuffer commandBuffer, const u32 &imageIndex,
-                                               VkImageLayout oldLayout, VkImageLayout newLayout,
-                                               std::array<VkPipelineStageFlags, 2> stages,
-                                               std::array<VkAccessFlags, 2> accessFlags)
-
-{
-    VkImageMemoryBarrier barrier = {};
-    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    barrier.oldLayout = oldLayout;
-    barrier.newLayout = newLayout;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = _swapChainImages[imageIndex];
-    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    barrier.subresourceRange.baseMipLevel = 0;
-    barrier.subresourceRange.levelCount = 1;
-    barrier.subresourceRange.baseArrayLayer = 0;
-    barrier.subresourceRange.layerCount = 1;
-
-    barrier.srcAccessMask = accessFlags[0];
-    barrier.dstAccessMask = accessFlags[1];
-
-    // Some trasintions examples:
-
-    // vkSwapChainManager->transitionImageLayout(cmdBuffers[currentFrame],
-    //                                           imageIndex,
-    //                                           VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-    //                                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    //                                           {VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-    //                                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT}, {VK_ACCESS_NONE,
-    //                                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT});
-
-    // vkSwapChainManager->transitionImageLayout(cmdBuffers[currentFrame],
-    //                                           imageIndex,
-    //                                           VK_IMAGE_LAYOUT_UNDEFINED,
-    //                                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    //                                           {VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-    //                                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT}, {VK_ACCESS_NONE,
-    //                                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT});
-
-    // Transition image layout for presentation.
-    // vkSwapChainManager->transitionImageLayout(cmdBuffers[currentFrame],
-    //                                           imageIndex,
-    //                                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    //                                           VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-    //                                           {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-    //                                           VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT},
-    //                                           {VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_NONE});
-
-    vkCmdPipelineBarrier(commandBuffer, stages[0], stages[1], 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
 void VkSwapChainManager::cleanup()

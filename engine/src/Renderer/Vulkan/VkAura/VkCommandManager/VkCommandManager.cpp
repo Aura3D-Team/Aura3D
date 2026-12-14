@@ -16,8 +16,8 @@ std::atomic<u64> g_nextManagerId{1};
 
 } // namespace
 
-VkCommandManager::VkCommandManager(VkDevice *device, u32 queueFamilyIndex)
-    : _device(device), _queueFamilyIndex(queueFamilyIndex),
+VkCommandManager::VkCommandManager(VkDevice *device, u32 queueFamilyIndex, u32 framesInFlight)
+    : _device(device), _queueFamilyIndex(queueFamilyIndex), _framesInFlight(framesInFlight),
       _managerId(g_nextManagerId.fetch_add(1, std::memory_order_relaxed))
 {
     // Command pools are created on demand, per thread, on first use.
@@ -93,7 +93,7 @@ VkCommandManager::ThreadPools &VkCommandManager::_threadPools()
     std::lock_guard<std::mutex> lock(_poolMutex);
     std::unique_ptr<ThreadPools> &pools = _threadCommandPools[threadId];
     if (!pools)
-        pools = std::make_unique<ThreadPools>();
+        pools = std::make_unique<ThreadPools>(_framesInFlight);
 
     cachedManagerId = _managerId;
     cachedPools = pools.get();
@@ -110,10 +110,10 @@ VkCommandPool VkCommandManager::getThreadCommandPool()
     return pools.upload;
 }
 
-VkFixedArray<VkCommandBuffer> VkCommandManager::createCommandBuffer()
+std::vector<VkCommandBuffer> VkCommandManager::createCommandBuffer()
 {
     ThreadPools &pools = _threadPools();
-    VkFixedArray<VkCommandBuffer> commandBuffers(GetMaxFramesInFlight(), VK_NULL_HANDLE);
+    std::vector<VkCommandBuffer> commandBuffers(_framesInFlight, VK_NULL_HANDLE);
 
     /*
      * One allocation per frame, each from that frame's own pool, rather than
@@ -194,11 +194,6 @@ void VkCommandManager::resetRenderPools(u32 frameIndex)
     }
 }
 
-void VkCommandManager::resetCommandBuffer(VkCommandBuffer commandBuffer)
-{
-    VK_RESULT_CHECK(vkResetCommandBuffer(commandBuffer, 0));
-}
-
 void VkCommandManager::beginCommandBuffer(VkCommandBuffer commandBuffer)
 {
     VkCommandBufferBeginInfo beginInfo{};
@@ -209,40 +204,31 @@ void VkCommandManager::beginCommandBuffer(VkCommandBuffer commandBuffer)
     VK_RESULT_CHECK(vkBeginCommandBuffer(commandBuffer, &beginInfo));
 }
 
-void VkCommandManager::beginSecondaryCommandBuffer(VkCommandBuffer commandBuffer, VkRenderPass renderPass,
-                                                   VkFramebuffer framebuffer)
+void VkCommandManager::beginSecondaryCommandBuffer(VkCommandBuffer commandBuffer, const PassFormats &formats)
 {
-    /*
-     * subpass 0 because VkRenderPassManager builds a single-subpass render
-     * pass; framebuffer is optional per spec but naming it lets tiled GPUs
-     * keep the recorded work attached to the right tile memory instead of
-     * conservatively assuming it may target any framebuffer.
-     */
-    VkCommandBufferInheritanceInfo inheritanceInfo{};
-    inheritanceInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO;
-    inheritanceInfo.renderPass = renderPass;
-    inheritanceInfo.subpass = 0;
-    inheritanceInfo.framebuffer = framebuffer;
-
-    VkCommandBufferBeginInfo beginInfo{};
-    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    //! RENDER_PASS_CONTINUE is what makes this buffer legal as the target of a
-    //! vkCmdExecuteCommands inside an already-begun render pass.
-    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
-    beginInfo.pInheritanceInfo = &inheritanceInfo;
-
-    VK_RESULT_CHECK(vkBeginCommandBuffer(commandBuffer, &beginInfo));
+    //! Must match the vkCmdBeginRendering this buffer is executed in, formats and sample count alike.
+    const VkCommandBufferInheritanceRenderingInfo rendering{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO,
+        .colorAttachmentCount = formats.colourCount(),
+        .pColorAttachmentFormats = &formats.colour,
+        .depthAttachmentFormat = formats.depth,
+        .rasterizationSamples = formats.samples,
+    };
+    const VkCommandBufferInheritanceInfo inheritance{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
+        .pNext = &rendering,
+    };
+    const VkCommandBufferBeginInfo begin{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT | VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT,
+        .pInheritanceInfo = &inheritance,
+    };
+    VK_RESULT_CHECK(vkBeginCommandBuffer(commandBuffer, &begin));
 }
 
 void VkCommandManager::endCommandBuffer(VkCommandBuffer commandBuffer)
 {
     VK_RESULT_CHECK(vkEndCommandBuffer(commandBuffer));
-}
-
-void VkCommandManager::freeCmdBuffer(VkCommandBuffer *commandBuffer)
-{
-    VkCommandPool commandPool = getThreadCommandPool();
-    vkFreeCommandBuffers(*_device, commandPool, 1, commandBuffer);
 }
 
 } // namespace vk

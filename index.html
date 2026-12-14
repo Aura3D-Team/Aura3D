@@ -16,32 +16,41 @@
       }
 
       canvas {
+        display: block;
         width: 100%;
         height: 100%;
+      }
+
+      #problem {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        padding: 2rem;
+        font: 1rem/1.5 system-ui, sans-serif;
+        text-align: center;
+      }
+
+      #problem[hidden] {
+        display: none;
       }
     </style>
   </head>
   <body>
     <!--
-      id must stay "canvas": SDL3's Emscripten video backend looks the
-      canvas up by the CSS selector "#canvas" independently of Module.canvas
-      below (that override only affects the JS/Emscripten side, not SDL3's
-      own emscripten_webgl_create_context call)
+      id must stay "canvas": SDL3's Emscripten video backend and the engine's
+      WebGPU surface both look the canvas up by the CSS selector "#canvas",
+      independently of Module.canvas below.
     -->
     <canvas id="canvas"></canvas>
+    <p id="problem" role="alert" hidden></p>
     <script>
       /*
        * Emscripten generates a UMD module (not an ES module) by default.
-       * We load it via a classic <script> tag; the module self-initialises.
+       * It is loaded as a classic <script> and starts by itself.
        */
       var Module = {
-        canvas: (function() {
-          var canvas = document.getElementById('canvas');
-          canvas.addEventListener('webglcontextlost', function(e) {
-            e.preventDefault();
-          }, false);
-          return canvas;
-        })(),
+        canvas: document.getElementById('canvas'),
         onRuntimeInitialized: function() {
           console.info('[Aura3D] WASM runtime initialised.');
         },
@@ -49,8 +58,55 @@
           console.error('[Aura3D]', text);
         }
       };
+
+      function showProblem(text) {
+        console.error('[Aura3D]', text);
+        var problem = document.getElementById('problem');
+        problem.textContent = text;
+        problem.hidden = false;
+      }
+
+      /*
+       * The browser hands out a GPU device asynchronously and the engine starts synchronously, so the page gets
+       * the device first and passes it on as Module.preinitializedWebGPUDevice.
+       * https://developer.mozilla.org/en-US/docs/Web/API/WebGPU_API#general_model
+       */
+      async function requestDevice() {
+        if (!navigator.gpu) // also missing on a page not served over https:// or from localhost
+          throw new Error('This browser has no WebGPU here. See https://caniuse.com/webgpu');
+        const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+        if (!adapter)
+          throw new Error('WebGPU found no usable GPU.');
+
+        // A device only has what is asked for: without this, textures and buffers stop at the portable minimum.
+        // https://www.w3.org/TR/webgpu/#limits
+        const requiredLimits = {};
+        for (const name in adapter.limits) {
+          if (typeof adapter.limits[name] === 'number')
+            requiredLimits[name] = adapter.limits[name];
+        }
+        // Both optional: GPU timings, and drawing a batch from an offset in an indirect call.
+        const requiredFeatures = ['timestamp-query', 'indirect-first-instance']
+          .filter(function(feature) { return adapter.features.has(feature); });
+
+        const device = await adapter.requestDevice({ requiredFeatures: requiredFeatures, requiredLimits: requiredLimits });
+        device.lost.then(function(info) {
+          if (info.reason !== 'destroyed')
+            showProblem('The GPU was lost: ' + info.message + ' Reload the page to start again.');
+        });
+        return device;
+      }
+
+      requestDevice().then(function(device) {
+        Module.preinitializedWebGPUDevice = device;
+        // Emscripten's loader, which CMake writes to pkg/.
+        const script = document.createElement('script');
+        script.src = 'pkg/Aura3D.js';
+        script.onerror = function() { showProblem('Could not load ' + script.src); };
+        document.body.appendChild(script);
+      }).catch(function(error) {
+        showProblem(error.message);
+      });
     </script>
-    <!-- Emscripten-generated JS loader (output to pkg/ by CMake) -->
-    <script src="pkg/Aura3D.js"></script>
   </body>
 </html>

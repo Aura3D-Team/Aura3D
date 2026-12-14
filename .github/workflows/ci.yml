@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, develop]
   pull_request:
-    branches: [main, dev]
+    branches: [main, develop]
 
 defaults:
   run:
@@ -12,7 +12,7 @@ defaults:
 
 env:
   # The libwma commit every job builds against. Bump it whenever cmake/Dependencies.cmake asks for a newer wma.
-  WMA_REF: 3d838eb20f62aca5edb0115d6a33a569942fbc22 # 0.12.0
+  WMA_REF: 6492d90d569d6baf7818d43528c7371c07ebdf85 # 1.0.0-rc.1
 
 jobs:
   linux-debug-build:
@@ -47,6 +47,9 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 ci/check-cpp.py format --base "$BASE_SHA"
 
+      - name: Set up naga
+        uses: ./.github/actions/setup-naga
+
       - name: Build required Ink
         id: ink
         uses: ./.github/actions/setup-ink
@@ -61,11 +64,10 @@ jobs:
         # Mirrors CMakePresets.json's "linux-debug" preset rather than using
         # it directly, since that preset's CMAKE_PREFIX_PATH is wired through
         # $env{LOCAL_PREFIX}, which isn't set to anything useful here.
-        # No GPU on the runner: Vulkan/OpenGL still build fine (headers +
+        # No GPU on the runner: Vulkan and WebGPU still build fine (headers +
         # loader libs only, no device needed to link), and this also
         # exercises the real GLSL -> SPIR-V compile via glslc/aura_compile_shaders
-        # as part of the Sandbox build. Nothing in the test suite touches a
-        # live GL context or VkDevice, so CTest stays GPU-free.
+        # as part of the Sandbox build.
         run: >
           cmake -S . -B build/linux/debug -G Ninja
           -DCMAKE_BUILD_TYPE=Debug
@@ -85,10 +87,67 @@ jobs:
 
       - name: Run tests
         # test_frame_conformance reads real windows back through Xlib; Xvfb gives it a disposable server, where
-        # Mesa runs OpenGL and Vulkan.
+        # Mesa runs Vulkan, and WebGPU on top of it.
         run: >
           xvfb-run -a -s "-screen 0 1280x1024x24"
           sh -c 'AURA_TEST_DISPLAY="$DISPLAY" ctest --test-dir build/linux/debug --output-on-failure'
+
+  linux-asan:
+    # The tests and the loaders' fuzz targets under AddressSanitizer and UndefinedBehaviorSanitizer, as the linux-asan
+    # preset builds them. https://clang.llvm.org/docs/AddressSanitizer.html
+    name: Linux ASan + UBSan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    container:
+      image: arthurrl/vulkan-dev:lts
+      options: --user 0
+      credentials:
+        username: ${{ secrets.DOCKERHUB_USERNAME }}
+        password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up naga
+        uses: ./.github/actions/setup-naga
+
+      - name: Build required Ink
+        id: ink
+        uses: ./.github/actions/setup-ink
+
+      - name: Build required wma
+        uses: ./.github/actions/setup-wma
+        with:
+          prefix: ${{ steps.ink.outputs.prefix }}
+          ref: ${{ env.WMA_REF }}
+
+      - name: Configure
+        # Mirrors CMakePresets.json's "linux-asan" preset; see linux-debug-build for why not the preset itself.
+        run: >
+          cmake -S . -B build/linux/asan -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
+          -DCMAKE_PREFIX_PATH="${{ steps.ink.outputs.prefix }}"
+          -DAURA_SANITIZE=address,undefined
+          -DAURA_ENABLE_LTO=OFF
+          -DAURA_BUILD_TESTS=ON
+          -DAURA_BUILD_FUZZERS=ON
+
+      - name: Build
+        run: cmake --build build/linux/asan --parallel
+
+      - name: Run tests and fuzz targets
+        # Leaks are not checked: the GPU drivers' own allocations would bury the engine's.
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: >
+          xvfb-run -a -s "-screen 0 1280x1024x24"
+          sh -c 'AURA_TEST_DISPLAY="$DISPLAY" ctest --test-dir build/linux/asan --output-on-failure'
 
   linux-release-build:
     name: Linux Release
@@ -104,6 +163,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set up naga
+        uses: ./.github/actions/setup-naga
 
       - name: Build required Ink
         id: ink
@@ -205,7 +267,7 @@ jobs:
           name: portable-demo
 
       - name: Run the smoke test on a bare system
-        # No X11, Wayland, Vulkan, GL or ALSA libraries are installed in these images: the program must still
+        # No X11, Wayland, Vulkan or ALSA libraries are installed in these images: the program must still
         # start, and finish its checks on the software renderer with SDL's dummy video driver and no sound.
         run: >
           docker run --rm -v "$PWD":/app -w /tmp
@@ -226,6 +288,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set up naga
+        uses: ./.github/actions/setup-naga
 
       - name: Build required Ink
         id: ink
@@ -396,6 +461,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Set up naga
+        uses: ./.github/actions/setup-naga
+
       - name: Build required Ink
         id: ink
         uses: ./.github/actions/setup-ink
@@ -430,10 +498,9 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
 
-    # Metal is the only backend compiled here: cmake/Platform.cmake forces
-    # AURA_ENABLE_METAL ON and Vulkan/OpenGL OFF on APPLE (Apple's OpenGL is
-    # deprecated and capped at 4.1, and Vulkan there means MoltenVK, which this
-    # engine deliberately does not use).
+    # WebGPU over Metal is the only GPU backend compiled here: cmake/Platform.cmake
+    # forces Vulkan OFF on APPLE (it means MoltenVK there, a second translation
+    # layer over the same Metal).
     #
     # wma supplies the window: opened with wma::GraphicsAPI::Metal, it arrives with
     # a CAMetalLayer already hosted in the right view, which is why nothing in
@@ -467,8 +534,8 @@ jobs:
         # (header-only, but cmake/Dependencies.cmake looks for it explicitly --
         # it reaches the engine's public headers). Metal, QuartzCore and
         # Foundation need no package -- they ship with the Xcode SDK that
-        # macos-latest already has, and vendor/metal-cpp is checked in.
-        # Ninja matches CMakePresets.json's generator.
+        # macos-latest already has -- and cmake/WgpuNative.cmake fetches
+        # wgpu-native. Ninja matches CMakePresets.json's generator.
         run: brew install ninja sdl3 nlohmann-json glm
 
       - name: Configure ink
@@ -533,7 +600,7 @@ jobs:
     # Build-only, deliberately: GitHub's macOS runners can launch a simulator but
     # nothing in this repo drives one, and on-device execution needs a signing
     # identity this workflow has no business holding. What this job proves is that
-    # the Metal backend and the Sandbox's app bundle both compile and link for
+    # the WebGPU backend and the Sandbox's app bundle both compile and link for
     # arm64-apple-ios.
     #
     # Unlike macos-build, SDL3 also has to be built from source: Homebrew only
@@ -682,12 +749,17 @@ jobs:
       - name: Setup Ninja
         uses: seanmiddleditch/gha-setup-ninja@v4
 
+      - name: Point cargo at MSVC's linker
+        # cmake builds naga with cargo, whose rustc runs the first link.exe on PATH: bash puts Git's (a coreutils
+        # command) ahead of MSVC's. https://doc.rust-lang.org/cargo/reference/config.html#targettriplelinker
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$(cygpath -m "$VCToolsInstallDir")/bin/Hostx64/x64/link.exe" >> "$GITHUB_ENV"
+
       - name: Install dependencies (vcpkg)
         # windows-latest ships vcpkg preinstalled at $VCPKG_INSTALLATION_ROOT.
         # nlohmann_json is ink's dependency; SDL3/GLFW are wma's; glm and
         # vulkan-headers/vulkan-loader are Aura3D's own (AURA_ENABLE_VULKAN
-        # defaults ON). OpenGL needs no package here -- opengl32.lib ships
-        # with the Windows SDK that msvc-dev-cmd already put on PATH. The
+        # defaults ON). WebGPU needs no package here --
+        # cmake/WgpuNative.cmake fetches wgpu-native. The
         # static triplet builds these ports against the static CRT (/MT), which
         # is why every Configure step below also passes
         # CMAKE_MSVC_RUNTIME_LIBRARY: CMake otherwise defaults the project
@@ -759,7 +831,7 @@ jobs:
 
       - name: Run tests
         # Every suite here only exercises loader/parsing code paths that
-        # don't need a live GL context or VkDevice (see tests/CMakeLists.txt
+        # don't need a GPU device (see tests/CMakeLists.txt
         # and each suite's own file-level comment), so this passes with no
         # GPU on the runner, same as the Linux jobs above.
         run: ctest --test-dir aura3d/build --output-on-failure

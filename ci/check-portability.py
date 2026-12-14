@@ -7,8 +7,8 @@ import subprocess
 import sys
 
 
-# What every Linux system has, and all a shipped program may link. Everything else (X11, Wayland, ALSA, Vulkan,
-# GL) is opened with dlopen() and degrades when it is missing.
+# What every Linux system has, and all a shipped program may link. Everything else (X11, Wayland, ALSA,
+# Vulkan) is opened with dlopen() and degrades when it is missing.
 ALLOWED = {"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1", "ld-linux-x86-64.so.2",
            "ld-linux-aarch64.so.1"}
 RUNTIME = {"libstdc++.so.6", "libgcc_s.so.1"}

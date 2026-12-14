@@ -31,6 +31,7 @@
 #include "aura/Renderer/IRenderer.h"
 #include "aura/UI/UI.hpp"
 
+#include "StubRenderer.h"
 #include "TestUtils.h"
 #include "WindowTestUtils.h"
 
@@ -40,10 +41,8 @@ using namespace aura3d::ui;
 namespace
 {
 
-/// An IRenderer that records batches and does nothing else. Texture handles
-/// are handed out 1-based, matching the real backends, so isValidHandle()
-/// accepts them and the UI considers itself usable.
-class RecordingRenderer final : public IRenderer
+/// Records what the UI draws, through StubRenderer's inert backend.
+class RecordingRenderer final : public test::StubRenderer
 {
   public:
     struct Batch
@@ -54,7 +53,7 @@ class RecordingRenderer final : public IRenderer
     };
 
     //! The renderer's own window, for the frame path only: getWindowManager() stays null unless a test sets `window`.
-    RecordingRenderer() : IRenderer(wma::WindowDetails{})
+    RecordingRenderer()
     {
         _windowManagerApi = std::make_unique<test::FakeWindow>();
     }
@@ -94,30 +93,6 @@ class RecordingRenderer final : public IRenderer
 
     using IRenderer::batchTransform;
 
-    struct Texture
-    {
-        u32 width, height;
-        std::vector<u8> rgba;
-    };
-    std::unordered_map<TextureHandle, Texture> textures;
-    TextureHandle createDynamicTexture(u32 width, u32 height) override
-    {
-        if (failTextures)
-            return {};
-        const auto handle = ++_next;
-        textures.emplace(handle, Texture{width, height, std::vector<u8>(usize(width) * height * 4)});
-        return handle;
-    }
-
-    void updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *rgba) override
-    {
-        ++uploads;
-        auto &texture = textures.at(handle);
-        for (u32 row = 0; row < height; ++row)
-            std::copy_n(rgba + usize(row) * width * 4, usize(width) * 4,
-                        texture.rgba.data() + (usize(y + row) * texture.width + x) * 4);
-    }
-
     // Sample submitted geometry AND the uploaded coverage texture. Geometry
     // alone cannot distinguish a rounded ring from its rectangular mask quad.
     float alphaAt(glm::vec2 point) const
@@ -137,7 +112,9 @@ class RecordingRenderer final : public IRenderer
                     a.texCoord + (b.texCoord - a.texCoord) * ((point - glm::vec2(a.pos)) / glm::vec2(b.pos - a.pos));
                 const u32 x = std::min(u32(std::max(0.f, uv.x * texture.width)), texture.width - 1);
                 const u32 y = std::min(u32(std::max(0.f, uv.y * texture.height)), texture.height - 1);
-                const float coverage = texture.rgba[(usize(y) * texture.width + x) * 4 + 3] / 255.f * a.color.a;
+                const float coverage =
+                    static_cast<float>(texture.texels[(usize(y) * texture.width + x + 1) * texture.texelBytes - 1]) /
+                    255.f * a.color.a;
                 alpha = coverage + alpha * (1 - coverage);
             }
             start += batch.vertexCount;
@@ -183,9 +160,7 @@ class RecordingRenderer final : public IRenderer
     std::vector<gfx::BatchVertex> scene;
     glm::uvec2 target{200, 100};
     usize vertexTotal = 0;
-    usize uploads = 0;
     bool indicesInRange = true;
-    bool failTextures = false;
 
     /// A frame that began but did not reach the screen: a backend whose present failed or whose swapchain was rebuilt.
     void loseFrame()
@@ -200,77 +175,6 @@ class RecordingRenderer final : public IRenderer
         runFrame();
     }
 
-    // Everything below is inert: the UI never calls it.
-    void endRenderPass() override
-    {
-    }
-    void setTransform(const gfx::TransformUBO &ubo) override
-    {
-        _currentTransform = ubo;
-    }
-    void bindVertexBuffer(VertexBufferHandle) override
-    {
-    }
-    void bindIndexBuffer(IndexBufferHandle) override
-    {
-    }
-    void bindTexture(TextureHandle) override
-    {
-    }
-    void drawIndexed(u32, u32) override
-    {
-    }
-    void draw(u32, u32) override
-    {
-    }
-    void setClearColor(f32, f32, f32, f32) override
-    {
-    }
-    //! Null unless a test wants a UIView to see a window.
-    wma::IWindowManager *window = nullptr;
-
-    wma::IWindowManager *getWindowManager() override
-    {
-        return window;
-    }
-
-    TextureHandle createSolidColorTexture(u8, u8, u8, u8) override
-    {
-        return {};
-    }
-    TextureHandle createTextureFromPixels(const u8 *, u32, u32) override
-    {
-        return {};
-    }
-
-    void initialize(AuraSettings *, const JobSystem *) override
-    {
-    }
-    void handleWindowChanges() override
-    {
-    }
-    void cleanup() override
-    {
-    }
-    VertexBufferHandle createVertexBuffer(std::vector<gfx::Vertex3D> &&) override
-    {
-        return {};
-    }
-    IndexBufferHandle createIndexBuffer(std::vector<u16> &&) override
-    {
-        return {};
-    }
-    IndexBufferHandle createIndexBuffer(std::vector<u32> &&) override
-    {
-        return {};
-    }
-    RendererChoice getBackendType() const override
-    {
-        return backend;
-    }
-
-    RendererChoice backend = RendererChoice::SOFTWARE;
-
   private:
     void runFrame()
     {
@@ -278,20 +182,12 @@ class RecordingRenderer final : public IRenderer
         endFrame();
     }
 
-    FrameReach _acquireFrame() override
-    {
-        return FrameReach::WindowReady;
-    }
     bool _presentFrame() override
     {
         return _presents;
     }
-    void _openRenderPass() override
-    {
-    }
 
     bool _presents = true;
-    TextureHandle _next{0};
 };
 
 struct Harness
@@ -511,23 +407,6 @@ void testFontSizesShareBatch()
     AURA_CHECK(harness.renderer.uploads > 0, "and its glyph page is uploaded");
 }
 
-void testCoverageCompatibility()
-{
-    RecordingRenderer renderer;
-    const auto handle = renderer.createCoverageTexture(3, 2);
-    const auto &pixels = renderer.textures.at(handle).rgba;
-    AURA_CHECK(pixels[0] == 255 && pixels[3] == 0 && pixels[23] == 0,
-               "coverage fallback initializes transparent white, preserving filtering at cell edges");
-    const std::array<u8, 3> patch{0, 127, 255};
-    renderer.updateCoverageTextureRegion(handle, 0, 1, 3, 1, patch.data());
-    AURA_CHECK(pixels[15] == 0 && pixels[19] == 127 && pixels[23] == 255 && pixels[20] == 255,
-               "odd-width coverage uploads preserve white RGB and each alpha byte");
-    const usize uploads = renderer.uploads;
-    renderer.updateCoverageTextureRegion(handle, UINT32_MAX, 0, 3, 1, patch.data());
-    renderer.updateCoverageTextureRegion(handle, 1, 0, UINT32_MAX, 1, patch.data());
-    AURA_CHECK(renderer.uploads == uploads, "invalid fallback coverage updates are rejected before reading pixels");
-}
-
 void testRendererPrimitives()
 {
     RecordingRenderer renderer;
@@ -554,7 +433,7 @@ void testRendererPrimitives()
 void testScreenSpaceSharesClipConvention()
 {
     //! Every backend presents y-up clip space (Vulkan through its flipped viewport), so pixels
-    //! map identically; only depth differs: [-1, 1] on OpenGL and CPU, [0, 1] on Vulkan and Metal.
+    //! map identically; only depth differs: [-1, 1] on CPU, [0, 1] on Vulkan and WebGPU.
     RecordingRenderer renderer;
     const glm::vec2 size{renderer.target};
     const auto same = [](const glm::vec4 &a, const glm::vec4 &b)
@@ -562,12 +441,11 @@ void testScreenSpaceSharesClipConvention()
         return glm::all(glm::lessThan(glm::abs(a - b), glm::vec4{1e-5f}));
     };
     bool matching = true;
-    for (const RendererChoice backend :
-         {RendererChoice::OPENGL, RendererChoice::SOFTWARE, RendererChoice::VULKAN, RendererChoice::METAL})
+    for (const RendererChoice backend : {RendererChoice::SOFTWARE, RendererChoice::VULKAN, RendererChoice::WEBGPU})
     {
         renderer.backend = backend;
         const glm::mat4 screen = renderer.batchTransform(gfx::BatchSpace::Screen);
-        const f32 nearPlane = backend == RendererChoice::VULKAN || backend == RendererChoice::METAL ? 0.0f : -1.0f;
+        const f32 nearPlane = backend == RendererChoice::SOFTWARE ? -1.0f : 0.0f;
         matching &= same(screen * glm::vec4{0, 0, 0, 1}, {-1, 1, nearPlane, 1}) &&
                     same(screen * glm::vec4{size, 1, 1}, {1, -1, 1, 1});
     }
@@ -586,7 +464,7 @@ void testSharedAtlasUploads()
     DrawListRenderer a(first, shaper), b(second, shaper);
     a.build(list);
     b.build(list);
-    AURA_CHECK(first.textures.begin()->second.rgba == second.textures.begin()->second.rgba,
+    AURA_CHECK(first.textures.begin()->second.texels == second.textures.begin()->second.texels,
                "a second backend uploads glyphs whose dirty rectangle was already consumed");
 
     shaper.shape("B", TextStyle{}, kUnbounded, text);
@@ -594,7 +472,7 @@ void testSharedAtlasUploads()
     shaper.shape("C", TextStyle{}, kUnbounded, text);
     b.build(list);
     a.build(list);
-    AURA_CHECK(first.textures.begin()->second.rgba == second.textures.begin()->second.rgba,
+    AURA_CHECK(first.textures.begin()->second.texels == second.textures.begin()->second.texels,
                "interleaved atlas consumers catch up on previously consumed updates");
     const usize uploads = first.uploads;
     a.build(list);
@@ -609,7 +487,7 @@ void testSharedAtlasUploads()
     unavailable.failTextures = false;
     retry.build(list);
     a.build(list);
-    AURA_CHECK(first.textures.begin()->second.rgba == unavailable.textures.begin()->second.rgba,
+    AURA_CHECK(first.textures.begin()->second.texels == unavailable.textures.begin()->second.texels,
                "retrying texture creation uploads the complete atlas");
 }
 
@@ -1234,7 +1112,6 @@ int main()
 {
     testRendererPrimitives();
     testScreenSpaceSharesClipConvention();
-    testCoverageCompatibility();
     testSharedAtlasUploads();
     testInvisibleImageKeepsBatch();
     testGlyphsStayOnDevicePixels();

@@ -56,7 +56,8 @@ class AssetLoader
     /// ImageLoader::loadRGBA() in the background; @p done gets the image, invalid if it could not be read.
     void loadImage(std::filesystem::path path, std::function<void(ImageData)> done);
 
-    /// Calls the callbacks of everything finished since the last poll, in completion order; returns how many.
+    /// Calls the callbacks of everything finished since the last poll, in completion order; returns how many. An
+    /// exception from a callback propagates; the callbacks after it wait for the next poll().
     usize poll();
     /// Submitted and not yet handed back by poll().
     [[nodiscard]] usize pending() const;

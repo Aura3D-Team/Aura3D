@@ -38,11 +38,5 @@ if(EMSCRIPTEN)
     )
 endif()
 
-# Stage settings.json + resources/ next to the binary, and compile the Vulkan
-# GLSL sources to SPIR-V when a shader compiler is available.
+# settings.json, resources/ and the engine's shaders, next to the binary.
 aura_copy_assets(AuraUIDemo)
-
-aura_compile_shaders(AuraUIDemo
-    ${PROJECT_SOURCE_DIR}/resources/shaders/vulkan
-    $<TARGET_FILE_DIR:AuraUIDemo>/resources/shaders/vulkan
-)

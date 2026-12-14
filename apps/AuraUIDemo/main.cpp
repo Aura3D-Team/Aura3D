@@ -212,7 +212,7 @@ void buildSelection(Column &into, const Theme &theme)
         form.setSpacing(12.0f);
 
         form.addAt<Label>(0, 0, "Backend").layout().vAlign = Alignment::Center;
-        auto &backend = form.addAt<Dropdown>(0, 1, std::vector<std::string>{"Vulkan", "OpenGL", "Metal", "Software"});
+        auto &backend = form.addAt<Dropdown>(0, 1, std::vector<std::string>{"Vulkan", "WebGPU", "Software"});
         backend.selected = 0;
 
         form.addAt<Label>(1, 0, "Preset").layout().vAlign = Alignment::Center;

@@ -44,9 +44,10 @@ void VkQueueManager::setupQueue(VkDevice device, u32 queueFamilyIndex, const VkQ
     }
 }
 
-u32 VkQueueManager::pushQueueInfo(VkPhysicalDevice physicalDevice, const VkQueueFlags flags, const f32 queuePriority)
+u32 VkQueueManager::pushQueueInfo(VkPhysicalDevice physicalDevice, const VkQueueFlags flags, const f32 queuePriority,
+                                  VkSurfaceKHR surface)
 {
-    u32 queueFamilyIndex = findQueueFamilyIndex(physicalDevice, flags);
+    u32 queueFamilyIndex = findQueueFamilyIndex(physicalDevice, flags, surface);
     if (queueFamilyIndex == UINT32_MAX)
     {
         throw AuraException("No suitable queue family found for the requested capabilities.");
@@ -176,44 +177,6 @@ std::vector<VkDeviceQueueCreateInfo> VkQueueManager::getDeviceQueueCreateInfos()
     }
 
     return deviceQueueCreateInfos;
-}
-
-void VkQueueManager::submitCmdIntoQueue(VkQueue queue, VkCommandBuffer *commandBuffer,
-                                        VkSemaphore *imageAvailableSemaphore, VkSemaphore *renderFinishedSemaphore,
-                                        VkFence fence)
-{
-    VkPipelineStageFlags waitStages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
-
-    VkSubmitInfo submitInfo{};
-    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-
-    //! Either semaphore may be null: a frame that acquired no swapchain image waits for none and presents nothing.
-    submitInfo.waitSemaphoreCount = imageAvailableSemaphore ? 1u : 0u;
-    submitInfo.pWaitSemaphores = imageAvailableSemaphore;
-    submitInfo.pWaitDstStageMask = waitStages;
-
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = commandBuffer;
-
-    submitInfo.signalSemaphoreCount = renderFinishedSemaphore ? 1u : 0u;
-    submitInfo.pSignalSemaphores = renderFinishedSemaphore;
-
-    /*
-     * Submit and return. There is no vkQueueWaitIdle here.
-     *
-     * This function used to end with one, which made every frame fully
-     * serial: the CPU stopped dead until the GPU had finished the frame it
-     * had just been handed, so the two never worked at the same time.
-     *
-     * What actually enforces correctness, and is sufficient on its own:
-     *   - `fence`, waited on in beginFrame() before this frame slot's command
-     *     buffers and per-frame resources are touched again;
-     *   - `imageAvailableSemaphore`, which holds colour-attachment output back
-     *     until the swapchain image is really available;
-     *   - `renderFinishedSemaphore`, which holds the present back until
-     *     rendering has finished.
-     */
-    VK_RESULT_CHECK(vkQueueSubmit(queue, 1, &submitInfo, fence));
 }
 
 } // namespace vk
