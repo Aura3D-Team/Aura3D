@@ -141,7 +141,7 @@ jobs:
     name: Package Android
     needs: create-release
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     container:
       image: arthurrl/vulkan-dev:lts
       credentials:
@@ -154,6 +154,25 @@ jobs:
 
       - name: Set up naga
         uses: ./.github/actions/setup-naga
+
+      - name: Remove the image's ink and wma
+        # They sit in /usr/local/include, which the build also searches for vk_mem_alloc.h and glm: the old headers
+        # would be compiled against instead of the new ones, and the APK would fail to link.
+        run: rm -rf /usr/local/include/{ink,wma} /usr/local/lib/lib{ink,wma}_*.a /usr/local/lib/cmake/{ink,wma}
+
+      # The image's own ink/wma are older than cmake/Dependencies.cmake asks for: build both, as ci.yml does.
+      - name: Build required Ink
+        id: ink
+        uses: ./.github/actions/setup-ink
+        with:
+          platform: android
+
+      - name: Build required wma
+        uses: ./.github/actions/setup-wma
+        with:
+          prefix: ${{ steps.ink.outputs.prefix }}
+          ref: ${{ env.WMA_REF }}
+          platform: android
 
       - name: Configure
         # Mirrors ci.yml's android-build job -- see its Configure step for why
@@ -169,7 +188,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release
           -DAURA_BUILD_TESTS=OFF
           -DAURA_ENABLE_LTO=OFF
-          -DCMAKE_PREFIX_PATH="/usr/local/android;/usr/local"
+          -DCMAKE_PREFIX_PATH="${{ steps.ink.outputs.prefix }};/usr/local/android;/usr/local"
           -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH
 
       - name: Build
@@ -179,8 +198,12 @@ jobs:
         run: cmake --install build-android --prefix stage/aura3d-android-arm64-v8a
 
       - name: Build Sandbox debug APK (bundled example)
+        # The script and Gradle take one prefix for SDL3 (the image's, under android/) and ink/wma (built above).
+        env:
+          DEPS_PREFIX: ${{ steps.ink.outputs.prefix }}
         run: |
-          ./scripts/build_android.sh --apk --debug --prefix /usr/local
+          ln -s /usr/local/android "$DEPS_PREFIX/android"
+          ./scripts/build_android.sh --apk --debug --prefix "$DEPS_PREFIX"
 
           STAGE="stage/aura3d-android-arm64-v8a/examples"
           mkdir -p "$STAGE"
@@ -193,14 +216,16 @@ jobs:
         # doesn't also require building wma/ink for Android. Use the NDK's
         # own llvm-ar/llvm-ranlib rather than the host's, since these are
         # arm64 ELF objects.
+        env:
+          DEPS_PREFIX: ${{ steps.ink.outputs.prefix }}
         run: |
           LLVM_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           FAT_LIB="$(pwd)/stage/aura3d-android-arm64-v8a/lib/libaura3d_android_arm64_v8a.a"
-          WMA_LIB="$(find /usr/local/lib -name 'libwma_android_arm64_v8a.a' | head -1)"
-          INK_LIB="$(find /usr/local/lib -name 'libink_android_arm64_v8a.a' | head -1)"
+          WMA_LIB="$(find "$DEPS_PREFIX/lib" -name 'libwma_android_arm64_v8a.a' | head -1)"
+          INK_LIB="$(find "$DEPS_PREFIX/lib" -name 'libink_android_arm64_v8a.a' | head -1)"
 
           if [[ -z "$WMA_LIB" || -z "$INK_LIB" ]]; then
-            echo "❌  libwma/libink for android_arm64_v8a not found under /usr/local/lib" >&2
+            echo "❌  libwma/libink for android_arm64_v8a not found under $DEPS_PREFIX/lib" >&2
             exit 1
           fi
 
@@ -250,6 +275,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # The image's own ink/wma are older than cmake/Dependencies.cmake asks for: build both, as ci.yml does.
+      - name: Build required Ink
+        id: ink
+        uses: ./.github/actions/setup-ink
+        with:
+          platform: wasm
+
+      - name: Build required wma
+        uses: ./.github/actions/setup-wma
+        with:
+          prefix: ${{ steps.ink.outputs.prefix }}
+          ref: ${{ env.WMA_REF }}
+          platform: wasm
+
       - name: Configure
         # Same nlohmann_json fix as ci.yml's wasm-build job -- see its
         # Configure step comment.
@@ -259,7 +298,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DAURA_BUILD_TESTS=OFF \
             -DAURA_ENABLE_LTO=OFF \
-            -DCMAKE_PREFIX_PATH="/usr/local/wasm;/usr/local" \
+            -DCMAKE_PREFIX_PATH="${{ steps.ink.outputs.prefix }};/usr/local/wasm;/usr/local" \
             -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH
 
       - name: Build
