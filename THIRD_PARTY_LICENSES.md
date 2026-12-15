@@ -10,13 +10,22 @@ Compiled into the Aura3D archive unless noted.
 |---|---|---|---|
 | stb_image, stb_truetype, stb_vorbis | `vendor/stb` | 2.30 / 1.26 / 1.22 | MIT **or** Unlicense (elected: MIT) |
 | tinyobjloader | `vendor/tinyobj` | 2.0.0 | MIT |
-| glad (loader, GL 4.6 compat) | `vendor/glad` | 0.1.36 | Loader: Public Domain / WTFPL / CC0. Khronos registry content: Apache-2.0 |
-| KHR/khrplatform.h | `vendor/KHR` | 2008-2018 | Khronos MIT-style (below) |
-| metal-cpp (Apple only, not installed) | `vendor/metal-cpp` | macOS 27 | Apache-2.0, `vendor/metal-cpp/LICENSE.txt` |
-| GLES/GLAD shims | `vendor/glad/{android,wasm}` | — | Aura3D (Apache-2.0) |
 
 Vendored files keep their upstream notices in place. stb and tinyobjloader are
-byte-identical to upstream; glad is generator output, unedited.
+byte-identical to upstream.
+
+## Fetched by the build, shipped with Aura3D
+
+| Component | Where | Version | License |
+|---|---|---|---|
+| [wgpu-native](https://github.com/gfx-rs/wgpu-native) | `libwgpu_native_<platform>` beside the Aura3D archive, every platform but the web | 29.0.1.1 | MIT **or** Apache-2.0 (elected: MIT) |
+| [emdawnwebgpu](https://dawn.googlesource.com/dawn/+/refs/heads/main/src/emdawnwebgpu/pkg/README.md) | Linked into a web build by Emscripten | Emscripten's port | BSD-3-Clause; some files Emscripten's MIT **or** NCSA |
+
+wgpu-native is the unmodified static library its project releases, which
+contains the Rust crates in its
+[Cargo.lock](https://github.com/gfx-rs/wgpu-native/blob/v29.0.1.1/Cargo.lock).
+Their notices are not audited here; a product that ships it can list them with
+[cargo-about](https://github.com/EmbarkStudios/cargo-about).
 
 ## Used from the system, compiled into Aura3D
 
@@ -58,6 +67,7 @@ carry the obligations.
 | tinyobjloader | Copyright (c) 2012-Present, Syoyo Fujita and many contributors |
 | Vulkan Memory Allocator | Copyright (c) 2017-2026 Advanced Micro Devices, Inc. |
 | glm | Copyright (c) 2005 - G-Truc Creation |
+| wgpu-native | Copyright (c) 2021 The gfx-rs developers |
 
 ```text
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -79,14 +89,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Khronos (`khrplatform.h`)
-
-Copyright (c) 2008-2018 The Khronos Group Inc. Full text at the top of
-[vendor/KHR/khrplatform.h](vendor/KHR/khrplatform.h).
-
 ### Apache-2.0 components
 
-Khronos registry data in glad (Copyright (c) 2013-2020 The Khronos Group Inc.),
-Vulkan-Headers (Copyright 2015-2026 The Khronos Group Inc.), metal-cpp
-(Copyright 2024 Apple Inc.) and the Gradle wrapper are under the license in
-[LICENSE](LICENSE).
+Vulkan-Headers (Copyright 2015-2026 The Khronos Group Inc.) and the Gradle
+wrapper are under the license in [LICENSE](LICENSE).

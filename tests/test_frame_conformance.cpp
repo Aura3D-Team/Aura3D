@@ -225,7 +225,7 @@ int main()
     setenv("DISPLAY", testDisplay, 1);
 
     std::vector<RendererChoice> backends;
-    for (const RendererChoice choice : {RendererChoice::SOFTWARE, RendererChoice::OPENGL, RendererChoice::VULKAN})
+    for (const RendererChoice choice : {RendererChoice::SOFTWARE, RendererChoice::WEBGPU, RendererChoice::VULKAN})
         if (RendererFactory::isAvailable(choice))
             backends.push_back(choice);
     if (backends.empty() || backends.front() != RendererChoice::SOFTWARE)

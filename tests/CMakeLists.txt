@@ -19,13 +19,14 @@ set(AURA_TEST_SUITES
     test_audio_engine
     test_audio_realtime
     test_benchmark_stats
-    test_cpu_raster
     test_culling
     test_debug_mode_report
     test_font_atlas
     test_frame_contract
     test_golden
+    test_gpu_renderer
     test_gltf
+    test_handle_table
     test_image_loader
     test_mesh_loader
     test_renderer_factory
@@ -34,6 +35,10 @@ set(AURA_TEST_SUITES
     test_shader_loader
     test_texture_sampling
 )
+
+if(AURA_ENABLE_CPU)
+    list(APPEND AURA_TEST_SUITES test_cpu_raster) # links CPURenderer itself
+endif()
 
 # Guarded because AURA_ENABLE_UI=OFF leaves aura3d::ui out of the library
 # entirely, and these are the only suites in the tree that link against it.
@@ -72,7 +77,25 @@ if(AURA_ENABLE_UI AND X11_FOUND AND NOT CMAKE_CROSSCOMPILING AND NOT APPLE)
     add_executable(test_frame_conformance test_frame_conformance.cpp XlibWindow.cpp)
     target_link_libraries(test_frame_conformance PRIVATE Aura3D::Aura3D X11::X11)
     add_test(NAME test_frame_conformance COMMAND test_frame_conformance)
-    set_tests_properties(test_frame_conformance PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    # RESOURCE_LOCK: it reads its windows back from the X server, so no other test may open windows there meanwhile.
+    # https://cmake.org/cmake/help/latest/prop_test/RESOURCE_LOCK.html
+    set_tests_properties(test_frame_conformance PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77 RESOURCE_LOCK test_display)
+
+    # The settings an engine applies while it runs; reads its window's title back through Xlib.
+    add_executable(test_runtime_settings test_runtime_settings.cpp XlibWindow.cpp)
+    target_link_libraries(test_runtime_settings PRIVATE Aura3D::Aura3D X11::X11)
+    add_test(NAME test_runtime_settings COMMAND test_runtime_settings)
+    set_tests_properties(test_runtime_settings PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77 RESOURCE_LOCK test_display)
+endif()
+
+# The GPU backends on a real device, under the API's own validation. Like test_frame_conformance it opens windows, so it
+# runs only against AURA_TEST_DISPLAY (Xvfb) and reports skipped without one: there is no X server to name on Windows or
+# macOS, where it would only skip.
+if(NOT CMAKE_CROSSCOMPILING AND NOT WIN32 AND NOT APPLE AND (AURA_ENABLE_VULKAN OR AURA_ENABLE_WEBGPU))
+    add_executable(test_gpu_backends test_gpu_backends.cpp)
+    target_link_libraries(test_gpu_backends PRIVATE Aura3D::Aura3D)
+    add_test(NAME test_gpu_backends COMMAND test_gpu_backends)
+    set_tests_properties(test_gpu_backends PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 RESOURCE_LOCK test_display)
 endif()
 
 # test_settings compares the committed schema and reference with what the engine generates.
@@ -89,37 +112,21 @@ if(NOT CMAKE_CROSSCOMPILING)
         VERBATIM)
 endif()
 
-# Includes a generated header, so it must not compile before the engine's are written.
-add_dependencies(test_shader_loader aura3d_embedded_shaders)
+# The engine's own shaders as the library embeds them.
+get_target_property(_aura_engine_dir Aura3D BINARY_DIR)
+target_include_directories(test_shader_loader PRIVATE "${_aura_engine_dir}/generated/include")
+if(TARGET Aura3D_shaders)
+    add_dependencies(test_shader_loader Aura3D_shaders)
+endif()
 
 # Explicit benchmark executable; requires a display only when a backend is passed.
 if(AURA_ENABLE_UI AND NOT CMAKE_CROSSCOMPILING)
     add_executable(benchmark_runtime benchmark_runtime.cpp)
     target_link_libraries(benchmark_runtime PRIVATE Aura3D::Aura3D)
-    # The compute and pipeline checks' shaders: SPIR-V next to the binary when a compiler is found; GL reads the source.
-    target_compile_definitions(benchmark_runtime PRIVATE
-        AURA_TEST_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-        AURA_TEST_SPIRV_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders")
-    if(AURA_GLSL_COMPILER)
-        set(_test_spirv "")
-        foreach(_name grid.comp pipeline.vert pipeline.frag depth.frag shade.frag fullscreen.vert invert.frag many.frag)
-            set(_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_name}")
-            set(_spirv "${CMAKE_CURRENT_BINARY_DIR}/shaders/${_name}.spv")
-            if(AURA_GLSL_COMPILER MATCHES "glslang")
-                set(_compile "${AURA_GLSL_COMPILER}" -V "${_source}" -o "${_spirv}")
-            else()
-                set(_compile "${AURA_GLSL_COMPILER}" "${_source}" -o "${_spirv}")
-            endif()
-            add_custom_command(
-                OUTPUT "${_spirv}"
-                COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
-                COMMAND ${_compile}
-                DEPENDS "${_source}"
-                COMMENT "Compiling SPIR-V: ${_name}"
-                VERBATIM)
-            list(APPEND _test_spirv "${_spirv}")
-        endforeach()
-        add_custom_target(benchmark_runtime_shaders DEPENDS ${_test_spirv})
-        add_dependencies(benchmark_runtime benchmark_runtime_shaders)
-    endif()
+    # The compute and pipeline checks' own shaders, through the same function an app uses.
+    aura_add_shaders(benchmark_runtime
+        HEADER BenchmarkShaders.h
+        NAMESPACE test_shaders
+        FILES shaders/depth.wgsl shaders/grid.wgsl shaders/invert.wgsl shaders/many.wgsl shaders/pipeline.wgsl
+              shaders/shade.wgsl)
 endif()

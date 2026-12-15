@@ -1,6 +1,6 @@
 if(EMSCRIPTEN)
     set(AURA_ENABLE_VULKAN OFF CACHE BOOL "" FORCE)
-    set(AURA_ENABLE_OPENGL ON CACHE BOOL "" FORCE)
+    set(AURA_ENABLE_WEBGPU ON CACHE BOOL "" FORCE)
     set(AURA_ENABLE_CPU OFF CACHE BOOL "" FORCE)
 
     set(AURA_NATIVE_OPTIMIZE OFF CACHE BOOL "" FORCE)
@@ -8,8 +8,10 @@ if(EMSCRIPTEN)
 endif()
 
 if(ANDROID)
+    # WebGPU, which reaches the GPU through any Vulkan or through OpenGL ES, is what a phone whose driver is older
+    # than Vulkan 1.3 falls back to.
     set(AURA_ENABLE_VULKAN ON CACHE BOOL "" FORCE)
-    set(AURA_ENABLE_OPENGL OFF CACHE BOOL "" FORCE)
+    set(AURA_ENABLE_WEBGPU ON CACHE BOOL "" FORCE)
     set(AURA_ENABLE_CPU OFF CACHE BOOL "" FORCE)
 
     set(AURA_BUILD_SANDBOX OFF CACHE BOOL "" FORCE)
@@ -25,14 +27,6 @@ if(ANDROID)
     set(AURA_ENABLE_LTO OFF CACHE BOOL "" FORCE)
 endif()
 
-if(NOT APPLE AND AURA_ENABLE_METAL)
-    message(WARNING
-        "[Aura3D] AURA_ENABLE_METAL is not supported on ${CMAKE_SYSTEM_NAME} — "
-        "forcing OFF (Metal is macOS/iOS only)"
-    )
-    set(AURA_ENABLE_METAL OFF CACHE BOOL "" FORCE)
-endif()
-
 if(APPLE)
     if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         set(_AURA_APPLE_TARGET "iOS")
@@ -43,15 +37,10 @@ if(APPLE)
     message(STATUS "[Aura3D] Target platform: ${_AURA_APPLE_TARGET}  "
                    "Arch=${CMAKE_OSX_ARCHITECTURES}  Compiler=${CMAKE_CXX_COMPILER_ID}")
 
-    # Metal is the only native GPU API Apple still ships, and the reason this
-    # backend exists:
-    #   - OpenGL was deprecated in macOS 10.14, caps out at 4.1, and never
-    #     existed on iOS at all (only OpenGL ES, itself deprecated).
-    #   - Vulkan is available solely through MoltenVK, a translation layer over
-    #     Metal. Explicitly out of scope: a native backend is the point.
-    set(AURA_ENABLE_METAL  ON  CACHE BOOL "" FORCE)
+    # Metal is the only GPU API Apple ships, and WebGPU drives it directly. Vulkan exists there solely through
+    # MoltenVK, a second translation layer over the same Metal.
+    set(AURA_ENABLE_WEBGPU ON  CACHE BOOL "" FORCE)
     set(AURA_ENABLE_VULKAN OFF CACHE BOOL "" FORCE)
-    set(AURA_ENABLE_OPENGL OFF CACHE BOOL "" FORCE)
 
     if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
         # A software rasteriser on a phone is neither useful nor exercised: it
@@ -79,9 +68,8 @@ if(WIN32 AND NOT EMSCRIPTEN)
 
     # <windows.h>'s min/max macros collide with std::min/std::max (Camera,
     # VkAura's extent-clamping, ...) -- both ink and wma already keep this off
-    # their own targets, but Aura3D pulls in <windows.h> too via glad.c's WGL
-    # loader path when AURA_ENABLE_OPENGL is on, so the same guard applies
-    # here. WIN32_LEAN_AND_MEAN additionally keeps the winsock/GDI surface
+    # their own targets, but Aura3D includes <windows.h> too, for a window's
+    # handle, so the same guard applies here. WIN32_LEAN_AND_MEAN additionally keeps the winsock/GDI surface
     # (unused by this engine) out of the build. Applies to every target in
     # the tree, including consumers that pull in <windows.h> themselves.
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)

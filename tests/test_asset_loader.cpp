@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <fstream>
+#include <stdexcept>
 #include <thread>
 
 #include "aura/Core/AssetLoader.h"
@@ -109,6 +110,44 @@ void test_destroy_with_work()
     AURA_CHECK(!called, "AssetLoader: destroyed with work queued, it joins and calls nothing");
 }
 
+void test_throwing_callback()
+{
+    //! A callback that throws (an upload out of memory) must not take the others finished with it down too, nor leave
+    //! pending() counting work that will never come back.
+    AssetLoader loader(1);
+    bool secondRan = false;
+    loader.submit(
+        []() -> std::function<void()>
+        {
+            return []
+            {
+                throw std::runtime_error("upload failed");
+            };
+        });
+    loader.submit(
+        [&]() -> std::function<void()>
+        {
+            return [&]
+            {
+                secondRan = true;
+            };
+        });
+    loader.wait();
+    bool threw = false;
+    try
+    {
+        (void)loader.poll();
+    }
+    catch (const std::runtime_error &)
+    {
+        threw = true;
+    }
+    AURA_CHECK(threw && !secondRan, "AssetLoader: a throwing callback reaches poll()'s caller");
+    AURA_CHECK(loader.pending() == 1, "AssetLoader: the thrown callback is handed back, the one after it is not");
+    AURA_CHECK(loader.poll() == 1 && secondRan && loader.pending() == 0,
+               "AssetLoader: the next poll() hands back what the throw left");
+}
+
 void test_watcher()
 {
     const std::filesystem::path root = std::filesystem::temp_directory_path() / "aura3d-test-watcher";
@@ -142,6 +181,7 @@ int main()
 {
     test_loader();
     test_destroy_with_work();
+    test_throwing_callback();
     test_watcher();
     return aura3d::test::failureCount() == 0 ? 0 : 1;
 }

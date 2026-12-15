@@ -1,14 +1,14 @@
 #include "aura/Renderer/RendererFactory.h"
 
+#if defined(AURA_HAS_VULKAN) || defined(AURA_HAS_WEBGPU)
+#include "aura/Renderer/Gpu/GpuRenderer.h"
+#endif
 #ifdef AURA_HAS_VULKAN
 #include "aura/Renderer/Vulkan/VkAura/VkLoader/VkLoader.h"
-#include "aura/Renderer/Vulkan/VulkanRenderer.h"
+#include "aura/Renderer/Vulkan/VulkanBackend.h"
 #endif
-#ifdef AURA_HAS_OPENGL
-#include "aura/Renderer/OpenGL/OpenGLRenderer.h"
-#endif
-#ifdef AURA_HAS_METAL
-#include "aura/Renderer/Metal/MetalRenderer.h"
+#ifdef AURA_HAS_WEBGPU
+#include "aura/Renderer/WebGPU/WebGpuBackend.h"
 #endif
 #ifdef AURA_HAS_CPU
 #include "aura/Renderer/Software/CPURenderer.h"
@@ -26,21 +26,13 @@ namespace
 {
 
 /*
- * Degradation order shared by resolve() and create(). Starting from the
- * requested backend we walk towards progressively more portable ones, so a
- * missing Vulkan driver lands on OpenGL and finally on the always-portable
- * software rasteriser.
- *
- * METAL sits beside VULKAN because it is the same kind of backend -- an explicit,
- * modern GPU API -- but it is platform-exclusive in both directions: it exists
- * only on Apple, where VULKAN and OPENGL do not. A linear chain therefore cannot
- * express "prefer the native backend", which is why resolve() consults
- * defaultChoice() before walking this list at all.
+ * Degradation order shared by resolve() and create(). Starting from the requested backend we walk towards
+ * progressively more portable ones: no usable Vulkan driver lands on WebGPU, which can also run over Direct3D 12,
+ * Metal or OpenGL ES, and then on the software rasteriser, which needs no GPU at all.
  */
-constexpr std::array<RendererChoice, 4> kFallbackChain = {
+constexpr std::array<RendererChoice, 3> kFallbackChain = {
     RendererChoice::VULKAN,
-    RendererChoice::METAL,
-    RendererChoice::OPENGL,
+    RendererChoice::WEBGPU,
     RendererChoice::SOFTWARE,
 };
 
@@ -51,10 +43,9 @@ Camera::ClipSpace RendererFactory::clipSpaceFor(RendererChoice choice) noexcept
     switch (choice)
     {
     case RendererChoice::VULKAN:
-    case RendererChoice::METAL:
+    case RendererChoice::WEBGPU: //! https://www.w3.org/TR/webgpu/#coordinate-systems
         return Camera::ClipSpace::Vulkan;
 
-    case RendererChoice::OPENGL:
     case RendererChoice::SOFTWARE:
         return Camera::ClipSpace::OpenGL;
     }
@@ -67,28 +58,10 @@ Camera::ClipSpace RendererFactory::clipSpaceFor(RendererChoice choice) noexcept
 
 RendererChoice RendererFactory::defaultChoice() noexcept
 {
-    /*
-     * Compile-time platform priority:
-     *
-     *   WASM (Emscripten)  → OPENGL  (maps to WebGL2)
-     *   macOS / iOS        → METAL   (Apple's OpenGL is deprecated and capped at
-     *                                 4.1, and Vulkan exists there only through
-     *                                 MoltenVK, which this engine does not use)
-     *   Android            → VULKAN  (modern mobile path)
-     *   Desktop            → VULKAN  → OPENGL  → SOFTWARE
-     */
-#if defined(__EMSCRIPTEN__)
-    return RendererChoice::OPENGL;
-#elif defined(__APPLE__) && defined(AURA_HAS_METAL)
-    return RendererChoice::METAL;
-#elif defined(__ANDROID__)
+#if defined(AURA_HAS_VULKAN)
     return RendererChoice::VULKAN;
-#elif defined(AURA_HAS_VULKAN)
-    return RendererChoice::VULKAN;
-#elif defined(AURA_HAS_OPENGL)
-    return RendererChoice::OPENGL;
-#elif defined(AURA_HAS_METAL)
-    return RendererChoice::METAL;
+#elif defined(AURA_HAS_WEBGPU)
+    return RendererChoice::WEBGPU; //! Apple and the web, where cmake/Platform.cmake leaves Vulkan out.
 #else
     return RendererChoice::SOFTWARE;
 #endif
@@ -106,28 +79,16 @@ bool RendererFactory::isAvailable(RendererChoice choice) noexcept
         return false;
 #endif
 
-    case RendererChoice::OPENGL:
-#ifdef AURA_HAS_OPENGL
-        return true;
-#else
-        return false;
+#ifdef AURA_HAS_WEBGPU
+    case RendererChoice::WEBGPU:
 #endif
-
-    case RendererChoice::METAL:
-#ifdef AURA_HAS_METAL
-        return true;
-#else
-        return false;
-#endif
-
-    case RendererChoice::SOFTWARE:
 #ifdef AURA_HAS_CPU
-        return true;
-#else
-        return false;
+    case RendererChoice::SOFTWARE:
 #endif
+        return true;
+    default:
+        return false;
     }
-    return false;
 }
 
 RendererChoice RendererFactory::resolve(RendererChoice choice) noexcept
@@ -135,13 +96,7 @@ RendererChoice RendererFactory::resolve(RendererChoice choice) noexcept
     if (isAvailable(choice))
         return choice;
 
-    /*
-     * The platform's own preference outranks the linear chain below. Without
-     * this, a settings.json that still reads "vulkan" -- the committed default --
-     * would degrade past METAL on an Apple build and land on the software
-     * rasteriser, since METAL sits above OPENGL/SOFTWARE in kFallbackChain and is
-     * never reached when walking downwards from VULKAN.
-     */
+    //! The platform's own preference outranks the chain below.
     const RendererChoice preferred = defaultChoice();
     if (preferred != choice && isAvailable(preferred))
         return preferred;
@@ -198,19 +153,13 @@ std::unique_ptr<IRenderer> RendererFactory::create(RendererChoice choice, const 
     {
 #ifdef AURA_HAS_VULKAN
     case RendererChoice::VULKAN:
-        renderer = std::make_unique<vk::VulkanRenderer>(details);
+        renderer = std::make_unique<gpu::GpuRenderer>(details, std::make_unique<vk::VulkanBackend>());
         break;
 #endif
 
-#ifdef AURA_HAS_OPENGL
-    case RendererChoice::OPENGL:
-        renderer = std::make_unique<gl::OpenGLRenderer>(details);
-        break;
-#endif
-
-#ifdef AURA_HAS_METAL
-    case RendererChoice::METAL:
-        renderer = std::make_unique<mtl::MetalRenderer>(details);
+#ifdef AURA_HAS_WEBGPU
+    case RendererChoice::WEBGPU:
+        renderer = std::make_unique<gpu::GpuRenderer>(details, std::make_unique<webgpu::WebGpuBackend>());
         break;
 #endif
 
@@ -224,7 +173,7 @@ std::unique_ptr<IRenderer> RendererFactory::create(RendererChoice choice, const 
         //! Only reachable when every backend was switched off at configure time,
         //! which leaves nothing to degrade to.
         throw std::runtime_error("RendererFactory: no renderer backend was compiled into this build "
-                                 "(enable at least one of AURA_ENABLE_VULKAN/OPENGL/METAL/CPU)");
+                                 "(enable at least one of AURA_ENABLE_VULKAN/WEBGPU/CPU)");
     }
 
     /*

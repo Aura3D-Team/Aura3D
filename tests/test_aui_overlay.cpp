@@ -393,7 +393,7 @@ void testDefaultTransitionReachesBuiltInOverlays()
          }});
 
     auto &page = harness.root.setContent<Column>();
-    auto &dropdown = page.add<Dropdown>(std::vector<std::string>{"Vulkan", "OpenGL"});
+    auto &dropdown = page.add<Dropdown>(std::vector<std::string>{"Vulkan", "WebGPU"});
     harness.frame();
 
     harness.click(dropdown.bounds().center());
@@ -564,7 +564,7 @@ void testDropdown()
     Harness harness;
 
     auto &page = harness.root.setContent<Column>();
-    auto &backend = page.add<Dropdown>(std::vector<std::string>{"Vulkan", "OpenGL", "CPU"});
+    auto &backend = page.add<Dropdown>(std::vector<std::string>{"Vulkan", "WebGPU", "CPU"});
     backend.setPlaceholder("Choose");
 
     int changes = 0;
@@ -591,7 +591,7 @@ void testDropdown()
     harness.click(list->childAt(1).bounds().center());
     harness.frame();
 
-    AURA_CHECK(backend.selected.get() == 1 && backend.text() == "OpenGL", "choosing a row selects it");
+    AURA_CHECK(backend.selected.get() == 1 && backend.text() == "WebGPU", "choosing a row selects it");
     AURA_CHECK(!backend.isOpen(), "and closes the list");
     AURA_CHECK(changes == 1, "reporting the change once");
 }

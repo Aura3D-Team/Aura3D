@@ -172,18 +172,16 @@ int main()
                    !isValidHandle(renderer.createCoverageTexture(UINT32_MAX, 2)),
                "coverage texture dimensions reject zero and integer overflow");
     const std::array<u8, 3> coveragePixels{0, 128, 255};
-    renderer.updateCoverageTextureRegion(coverageTexture, 0, 0, 3, 1, coveragePixels.data());
-    renderer.updateCoverageTextureRegion(coverageTexture, 2, 1, 1, 1, coveragePixels.data());
-    renderer.updateCoverageTextureRegion(coverageTexture, UINT32_MAX, 0, 2, 1, coveragePixels.data());
-    renderer.updateCoverageTextureRegion(coverageTexture, 0, UINT32_MAX, 1, 2, coveragePixels.data());
-    renderer.updateCoverageTextureRegion(coverageTexture, 1, 0, UINT32_MAX, 1, coveragePixels.data());
-    renderer.updateCoverageTextureRegion(coverageTexture, 0, 1, 1, UINT32_MAX, coveragePixels.data());
-    renderer.updateCoverageTextureRegion(coverageTexture, 3, 2, 0, 0, coveragePixels.data());
-    renderer.updateCoverageTextureRegion(coverageTexture, 0, 0, 1, 1, nullptr);
-    renderer.updateCoverageTextureRegion({}, 0, 0, 1, 1, coveragePixels.data());
-    renderer.updateCoverageTextureRegion(texture, 0, 0, 1, 1, coveragePixels.data());
-    renderer.updateTextureRegion(coverageTexture, 0, 0, 1, 1, pixels.data());
-    AURA_CHECK(true, "coverage updates reject invalid handles, bounds and formats without invalid access");
+    renderer.updateTextureRegion(coverageTexture, 0, 0, 3, 1, coveragePixels.data());
+    renderer.updateTextureRegion(coverageTexture, 2, 1, 1, 1, coveragePixels.data());
+    renderer.updateTextureRegion(coverageTexture, UINT32_MAX, 0, 2, 1, coveragePixels.data());
+    renderer.updateTextureRegion(coverageTexture, 0, UINT32_MAX, 1, 2, coveragePixels.data());
+    renderer.updateTextureRegion(coverageTexture, 1, 0, UINT32_MAX, 1, coveragePixels.data());
+    renderer.updateTextureRegion(coverageTexture, 0, 1, 1, UINT32_MAX, coveragePixels.data());
+    renderer.updateTextureRegion(coverageTexture, 3, 2, 0, 0, coveragePixels.data());
+    renderer.updateTextureRegion(coverageTexture, 0, 0, 1, 1, nullptr);
+    renderer.updateTextureRegion({}, 0, 0, 1, 1, coveragePixels.data());
+    AURA_CHECK(true, "coverage updates reject invalid handles and bounds without invalid access");
     using cpu::ClipVertex;
     const ClipVertex a{{-.5f, -.5f, 0, 1}, {0, 0}, {1, 0, 0, 1}};
     const ClipVertex b{{.5f, -.5f, 0, 1}, {1, 0}, {0, 1, 0, 1}};

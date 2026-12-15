@@ -53,7 +53,7 @@ struct BatchShapes
     }
 
     //! A world segment projected by @p clip into a @p target-pixel Screen batch, at its own depth; the part behind
-    //! the camera is dropped. @p zeroToOne: clip depth is [0, 1] (Vulkan, Metal) rather than [-1, 1].
+    //! the camera is dropped. @p zeroToOne: clip depth is [0, 1] (Vulkan, WebGPU) rather than [-1, 1].
     void line(const glm::mat4 &clip, glm::vec2 target, bool zeroToOne, glm::vec3 from, glm::vec3 to,
               const glm::vec4 &color, f32 width = 1.0f)
     {

@@ -14,7 +14,7 @@
  * @brief Math operations shared by the renderer backends, the UI and the apps.
  *
  * Header-only, free-function only, no state or device access -- so Vulkan,
- * Metal and the software path can all call it directly instead of reaching
+ * WebGPU and the software path can all call it directly instead of reaching
  * into one another's headers. Companion to AuraCore.h, which owns the graphics
  * data (@c gfx::Vertex3D, @c gfx::TransformUBO) this operates on.
  */

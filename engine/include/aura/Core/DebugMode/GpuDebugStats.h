@@ -14,7 +14,7 @@
  * that can't answer says so, rather than reporting a zero that reads like a
  * measurement. GPU timing is IRenderer::gpuTiming(), on every GPU backend.
  *
- * Only Vulkan implements this today; OpenGL, Metal and the software
+ * Only Vulkan implements this today; WebGPU and the software
  * rasteriser return nullptr from IRenderer::gpuDebugSource().
  */
 

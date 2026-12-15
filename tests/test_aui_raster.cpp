@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "StubRenderer.h"
 #include "TestUtils.h"
 #include "WindowTestUtils.h"
 #include "aura/Renderer/IRenderer.h"
@@ -22,7 +23,7 @@ using namespace aura3d::ui;
 namespace
 {
 
-class CaptureRenderer final : public IRenderer
+class CaptureRenderer final : public test::StubRenderer
 {
   public:
     struct Batch
@@ -31,17 +32,6 @@ class CaptureRenderer final : public IRenderer
         usize count = 0;
         TextureHandle texture;
     };
-    struct Texture
-    {
-        u32 width = 0;
-        u32 height = 0;
-        std::vector<u8> rgba;
-        bool coverageOnly = false;
-    };
-
-    CaptureRenderer() : IRenderer(wma::WindowDetails{})
-    {
-    }
 
     void drawBatch(std::span<const gfx::BatchVertex> vertices, std::span<const u32>, TextureHandle texture,
                    gfx::BatchSpace space = gfx::BatchSpace::Screen) override
@@ -53,45 +43,16 @@ class CaptureRenderer final : public IRenderer
     }
     usize sceneBatches = 0;
 
-    TextureHandle createDynamicTexture(u32 width, u32 height) override
-    {
-        const auto handle = ++_next;
-        textures.emplace(handle, Texture{width, height, std::vector<u8>(usize(width) * height * 4)});
-        return handle;
-    }
-
-    void updateTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height, const u8 *rgba) override
-    {
-        auto &texture = textures.at(handle);
-        for (u32 row = 0; row < height; ++row)
-            std::copy_n(rgba + usize(row) * width * 4, usize(width) * 4,
-                        texture.rgba.data() + (usize(y + row) * texture.width + x) * 4);
-    }
-
-    TextureHandle createCoverageTexture(u32 width, u32 height) override
-    {
-        const auto handle = ++_next;
-        textures.emplace(handle, Texture{width, height, std::vector<u8>(usize(width) * height), true});
-        return handle;
-    }
-
-    void updateCoverageTextureRegion(TextureHandle handle, u32 x, u32 y, u32 width, u32 height,
-                                     const u8 *coverage) override
-    {
-        auto &texture = textures.at(handle);
-        for (u32 row = 0; row < height; ++row)
-            std::copy_n(coverage + usize(row) * width, width, texture.rgba.data() + usize(y + row) * texture.width + x);
-    }
-
     [[nodiscard]] glm::vec4 sample(const Texture &texture, glm::vec2 uv) const
     {
         const auto texel = [&texture](i32 x, i32 y)
         {
             x = std::clamp(x, 0, i32(texture.width) - 1);
             y = std::clamp(y, 0, i32(texture.height) - 1);
-            if (texture.coverageOnly)
-                return glm::vec4{1, 1, 1, static_cast<f32>(texture.rgba[usize(y) * texture.width + usize(x)]) / 255.0f};
-            const u8 *p = texture.rgba.data() + (usize(y) * texture.width + usize(x)) * 4;
+            if (texture.texelBytes == 1)
+                return glm::vec4{1, 1, 1,
+                                 static_cast<f32>(texture.texels[usize(y) * texture.width + usize(x)]) / 255.0f};
+            const u8 *p = texture.texels.data() + (usize(y) * texture.width + usize(x)) * 4;
             return glm::vec4{p[0], p[1], p[2], p[3]} / 255.0f;
         };
         const glm::vec2 t = uv * glm::vec2{texture.width, texture.height} - 0.5f;
@@ -135,85 +96,6 @@ class CaptureRenderer final : public IRenderer
 
     std::vector<Batch> batches;
     std::vector<gfx::BatchVertex> quads;
-    std::unordered_map<TextureHandle, Texture> textures;
-
-    // Everything below is inert: the UI never calls it.
-    void endRenderPass() override
-    {
-    }
-    void setTransform(const gfx::TransformUBO &) override
-    {
-    }
-    void bindVertexBuffer(VertexBufferHandle) override
-    {
-    }
-    void bindIndexBuffer(IndexBufferHandle) override
-    {
-    }
-    void bindTexture(TextureHandle) override
-    {
-    }
-    void drawIndexed(u32, u32) override
-    {
-    }
-    void draw(u32, u32) override
-    {
-    }
-    void setClearColor(f32, f32, f32, f32) override
-    {
-    }
-    wma::IWindowManager *getWindowManager() override
-    {
-        return nullptr;
-    }
-    TextureHandle createSolidColorTexture(u8, u8, u8, u8) override
-    {
-        return {};
-    }
-    TextureHandle createTextureFromPixels(const u8 *, u32, u32) override
-    {
-        return {};
-    }
-    void initialize(AuraSettings *, const JobSystem *) override
-    {
-    }
-    void handleWindowChanges() override
-    {
-    }
-    void cleanup() override
-    {
-    }
-    VertexBufferHandle createVertexBuffer(std::vector<gfx::Vertex3D> &&) override
-    {
-        return {};
-    }
-    IndexBufferHandle createIndexBuffer(std::vector<u16> &&) override
-    {
-        return {};
-    }
-    IndexBufferHandle createIndexBuffer(std::vector<u32> &&) override
-    {
-        return {};
-    }
-    RendererChoice getBackendType() const override
-    {
-        return RendererChoice::SOFTWARE;
-    }
-
-  private:
-    FrameReach _acquireFrame() override
-    {
-        return FrameReach::WindowReady;
-    }
-    bool _presentFrame() override
-    {
-        return true;
-    }
-    void _openRenderPass() override
-    {
-    }
-
-    TextureHandle _next{0};
 };
 
 /// sRGB-encodes like the swapchain does, so the file shows what the user sees.
@@ -281,6 +163,37 @@ void roundedFillsHaveNoSeams()
     AURA_CHECK(outlined, "an outlined rounded fill covers its inside completely");
 }
 
+void wideQuadsStayExact()
+{
+    //! Quad sizes are f16, exact for whole pixels only to 2048: a wider fill is split, and the pieces must meet.
+    bool exact = true;
+    usize quads = 0;
+    for (const f32 scale : {1.0f, 1.5f})
+    {
+        AtlasTextShaper shaper{TextShaperDesc{}};
+        DrawList list;
+        list.begin(Rect::fromSize({}, {3000.0f, 8.0f}));
+        list.fillRect(Rect::fromSize({1.0f, 2.0f}, {2997.0f, 4.0f}), {1, 1, 1, 1});
+        CaptureRenderer renderer;
+        DrawListRenderer backend(renderer, shaper);
+        backend.build(list, scale);
+        backend.submit();
+        quads = std::max(quads, backend.quadCount());
+
+        const auto width = u32(std::lround(3000.0f * scale));
+        const auto height = u32(std::lround(8.0f * scale));
+        const auto image = renderer.rasterize(width, height, glm::vec3{0.0f});
+        for (u32 y = 0; y < height; ++y)
+            for (u32 x = 0; x < width; ++x)
+            {
+                const glm::vec2 p = (glm::vec2{x, y} + 0.5f) / scale;
+                const bool inside = p.x > 1.0f && p.x < 2998.0f && p.y > 2.0f && p.y < 6.0f;
+                exact &= inside ? image[usize(y) * width + x].r > 0.999f : image[usize(y) * width + x].r < 0.001f;
+            }
+    }
+    AURA_CHECK(exact && quads >= 2, "a fill wider than 2048 device pixels is split, and its pieces cover it exactly");
+}
+
 void textStaysCrisp()
 {
     bool crisp = true;
@@ -329,7 +242,7 @@ void fontSizeCoverageBudget()
     backend.submit();
     usize textureBytes = 0;
     for (const auto &[handle, texture] : renderer.textures)
-        textureBytes += texture.rgba.size();
+        textureBytes += texture.texels.size();
     AURA_CHECK(shaper.pageCount() == 11 && renderer.batches.size() == 1 && renderer.sceneBatches == 0,
                "eleven independently rasterized font sizes submit one overlay draw call");
     AURA_CHECK(textureBytes == usize{1024} * 1024, "eleven font sizes use a single 1 MiB coverage texture");
@@ -395,6 +308,7 @@ int main()
 {
     fontSizeCoverageBudget();
     roundedFillsHaveNoSeams();
+    wideQuadsStayExact();
     textStaysCrisp();
     if (const char *dump = std::getenv("AURA_UI_CAPTURE_DIR"))
         for (const f32 scale : {1.0f, 1.25f, 2.0f})

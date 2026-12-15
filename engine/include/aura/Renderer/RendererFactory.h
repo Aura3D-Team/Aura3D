@@ -16,10 +16,10 @@ namespace aura3d
  * @brief Factory that instantiates the appropriate IRenderer for the current platform.
  *
  * Backend priority (highest to lowest) when no explicit choice is requested:
- *   WASM        : OPENGL  (WebGL2 via Emscripten)
- *   macOS / iOS : METAL   (the only native GPU API Apple still ships)
- *   Android     : VULKAN  (modern mobile GPU path)
- *   Desktop     : VULKAN → OPENGL → SOFTWARE
+ *   WASM        : WEBGPU  (the browser's own)
+ *   macOS / iOS : WEBGPU  (over Metal)
+ *   Android     : VULKAN → WEBGPU
+ *   Desktop     : VULKAN → WEBGPU → SOFTWARE
  */
 class RendererFactory
 {
@@ -46,14 +46,14 @@ class RendererFactory
      *
      * When @p choice is available it is returned unchanged. Otherwise
      * defaultChoice() is tried first -- so a config still asking for "vulkan" on
-     * an Apple build lands on METAL rather than degrading past it -- and only
-     * then is the VULKAN → METAL → OPENGL → SOFTWARE chain walked from @p choice
+     * an Apple build lands on WEBGPU -- and only
+     * then is the VULKAN → WEBGPU → SOFTWARE chain walked from @p choice
      * downwards. Purely a query: nothing is constructed or logged.
      */
     static RendererChoice resolve(RendererChoice choice) noexcept;
 
     /**
-     * @brief The next available backend below @p choice in the VULKAN → METAL → OPENGL → SOFTWARE chain.
+     * @brief The next available backend below @p choice in the VULKAN → WEBGPU → SOFTWARE chain.
      *
      * For a backend that is available but failed to start (no driver, no display it can use), where
      * resolve() has nothing to say. Empty once the chain is exhausted.
@@ -66,8 +66,8 @@ class RendererFactory
      * Only the depth range differs between the backends -- every one of them is
      * fed a Y-up GLM projection (Vulkan gets there through a negative-height
      * viewport; see VkGraphicsPipelineManager) -- so this is purely a [0,1] vs
-     * [-1,1] question. Vulkan and Metal want [0,1]; OpenGL and the software
-     * rasteriser want [-1,1].
+     * [-1,1] question. Vulkan and WebGPU want [0,1]; the software rasteriser
+     * wants [-1,1].
      *
      * Lives here, beside the rest of the per-backend knowledge, because it is a
      * property of the backend rather than of whatever happens to be starting one

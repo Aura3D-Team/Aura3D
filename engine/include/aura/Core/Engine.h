@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "aura/Core/AudioEngine/AudioEngine.h"
 #include "aura/Core/AuraSettings/AuraSettings.h"
@@ -141,6 +142,9 @@ class Engine
 #endif
     wma::WindowDetails _windowDetails;
     aura3d::RendererChoice _rendererChoice = aura3d::RendererChoice::SOFTWARE;
+    //! The settings applied while the engine runs, each bound where the subsystem it sets is made. Cleared first on
+    //! destruction, as their handlers reach the subsystems.
+    std::vector<aura3d::SettingsWatch> _settingsWatches;
 };
 
 } // namespace aura3d

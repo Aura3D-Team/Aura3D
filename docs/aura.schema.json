@@ -195,7 +195,7 @@
         },
         "mode": {
           "default": "fifo",
-          "description": "How frames reach the display. `fifo` waits for it and never tears; `fifo_relaxed` may tear when late; `mailbox` does not wait and does not tear; `immediate` does not wait; `uncapped` is the best of those the surface has. OpenGL and Metal only take wait or no wait from it.",
+          "description": "How frames reach the display. `fifo` waits for it and never tears; `fifo_relaxed` may tear when late; `mailbox` does not wait and does not tear; `immediate` does not wait; `uncapped` is the best of those the surface has. A browser always waits.",
           "enum": [
             "fifo",
             "fifo_relaxed",
@@ -217,8 +217,7 @@
           "enum": [
             "auto",
             "vulkan",
-            "opengl",
-            "metal",
+            "webgpu",
             "software"
           ],
           "type": "string"
@@ -243,7 +242,7 @@
         },
         "msaa": {
           "default": 1,
-          "description": "MSAA sample count, clamped to what the device supports; 1 is off. Vulkan only.",
+          "description": "MSAA sample count, clamped to what the device supports; 1 is off. WebGPU has 4 or off.",
           "maximum": 64,
           "minimum": 0,
           "type": "integer"

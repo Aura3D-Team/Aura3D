@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "aura/Core/Settings/SettingsStore.h"
 #include "aura/UI/Backend/DrawListRenderer.h"
 #include "aura/UI/Backend/WindowClipboard.h"
 #include "aura/UI/Text/TextEngine.h"
@@ -74,7 +75,8 @@ struct UIViewDesc
     Theme theme{};
     ViewScaling scaling{};
 
-    /// Empty uses the configured window title. Updated via setWindowTitle().
+    /// Empty uses the configured window title, and follows window.title when it changes at run time, until
+    /// setWindowTitle() names one.
     std::string windowTitle;
 };
 
@@ -263,6 +265,8 @@ class UIView
     //! The window's clipboard, when it has one; installed in the root for as long as input is attached.
     std::unique_ptr<WindowClipboard> _clipboard;
     std::string _windowTitle;
+    //! Keeps _windowTitle on window.title while the title is the settings' own.
+    SettingsWatch _titleWatch;
 };
 
 } // namespace aura3d::ui

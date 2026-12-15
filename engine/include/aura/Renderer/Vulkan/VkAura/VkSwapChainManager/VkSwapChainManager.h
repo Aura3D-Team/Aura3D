@@ -11,8 +11,6 @@
 #include "aura/Core/AuraSettings/AuraSettings.h"
 #include "aura/Renderer/Vulkan/VkAura/VkAuraCore.h"
 #include "aura/Renderer/Vulkan/VkAura/VkDeviceManager/VkDeviceManager.h"
-#include "aura/Renderer/Vulkan/VkAura/VkFrameBuffersManager/VkFrameBuffersManager.h"
-#include "aura/Renderer/Vulkan/VkAura/VkImageViewsManager/VkImageViewsManager.h"
 #include "aura/aura.h"
 
 namespace aura3d
@@ -78,7 +76,7 @@ class VkSwapChainManager
      * @param layerCount Optional parameter specifying the number of image layers in the swap chain; defaults to 2.
      */
     void createSwapChain(wma::WindowDetails *windowDetails, VkSurfaceKHR surface, VkDeviceManager *vkDeviceManager,
-                         u32 layerCount = 2, bool transparent = false);
+                         VSyncMode presentMode, u32 layerCount = 2, bool transparent = false);
 
     /**
      * @brief Retrieves swap chain support details.
@@ -136,21 +134,8 @@ class VkSwapChainManager
                                       wma::WindowDetails *drawable);
 
     //! Whether the driver took the image (suboptimal included): a frame is then on its way to the screen.
-    bool presentBackToSwapChain(VkQueue queue, VkSemaphore *renderFinishedSemaphore, const u32 &imageIndex,
+    bool presentBackToSwapChain(VkQueue queue, VkSemaphore renderFinishedSemaphore, u32 imageIndex,
                                 wma::WindowFlags *windowFlags);
-
-    /**
-     * @brief src/dst pipeline-stage and access-mask pair for one barrier.
-     *
-     * A true fixed pair -- always exactly {src, dst} -- unrelated to frames
-     * in flight, unlike VkFixedArray<T>. It used to borrow that alias purely
-     * because both happened to be "2" once, which stopped being true the
-     * moment MAX_FRAMES_IN_FLIGHT became a runtime setting instead of a
-     * compile-time 2.
-     */
-    void transitionImageLayout(VkCommandBuffer commandBuffer, const u32 &imageIndex, VkImageLayout oldLayout,
-                               VkImageLayout newLayout, std::array<VkPipelineStageFlags, 2> stages,
-                               std::array<VkAccessFlags, 2> accessFlags);
 
     void cleanup();
 

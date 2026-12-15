@@ -3,6 +3,6 @@
         "backend": "sdl3"
     },
     "renderer": {
-        "api": "opengl"
+        "api": "webgpu"
     }
 }

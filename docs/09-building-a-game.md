@@ -220,7 +220,7 @@ the same handful of calls above:
   (`keyboard.createContext()`) plus a `drawBatch` panel — see
   [08-input.md](08-input.md) and [07-2d-rendering-and-text.md](07-2d-rendering-and-text.md).
 - **A different backend for comparison**: flip `renderer.api` in
-  `settings.json` to `"opengl"` or `"software"` — no code changes.
+  `settings.json` to `"webgpu"` or `"software"` — no code changes.
 - **Shipping to Android/WASM**: [10-platform-builds.md](10-platform-builds.md).
 
 The engine intentionally stops here — there's no built-in physics,

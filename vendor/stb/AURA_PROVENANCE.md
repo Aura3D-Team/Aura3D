@@ -18,7 +18,7 @@ defines `STB_IMAGE_IMPLEMENTATION` / `STB_TRUETYPE_IMPLEMENTATION` and no
 separate source file enters the build.
 
 `stb_vorbis.c` is different — upstream ships it as a `.c`, not a header — so it
-is compiled as its own translation unit, the way `vendor/glad/glad.c` is. See
+is compiled as its own translation unit. See
 the root `CMakeLists.txt`, which appends it to the engine's sources and
 compiles it with `STB_VORBIS_NO_STDIO` (Aura3D reads the file itself, so the
 decoder only ever needs the in-memory entry point) and `STB_VORBIS_NO_PUSHDATA_API`

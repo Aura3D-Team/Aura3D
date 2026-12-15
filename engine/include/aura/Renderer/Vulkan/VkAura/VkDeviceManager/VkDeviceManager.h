@@ -15,6 +15,18 @@ namespace vk
 {
 
 /**
+ * @brief The Vulkan 1.0 features the backend turns on, from what @p supported offers.
+ *
+ *  - shaderSampledImageArrayDynamicIndexing, required: the bindless table is indexed by push constants.
+ *  - samplerAnisotropy, where there is one: SamplerDesc::maxAnisotropy.
+ *  - drawIndirectFirstInstance, where there is one: DrawIndexedIndirect::firstInstance other than 0 is undefined
+ *    without it. https://docs.vulkan.org/spec/latest/chapters/features.html#features-drawIndirectFirstInstance
+ *
+ * Only what is supported is asked for: a driver may accept the request and leave the feature off.
+ */
+[[nodiscard]] VkPhysicalDeviceFeatures chosenFeatures(const VkPhysicalDeviceFeatures &supported) noexcept;
+
+/**
  * @class VkDeviceManager
  *
  * @brief Manages Vulkan physical and logical devices.
@@ -66,14 +78,6 @@ class VkDeviceManager
 
     VkDeviceData *getDeviceCreationData();
 
-    /**
-     * @brief See if physical device supports Vulkan surface operations
-     * @param vkSurfaceManager The VkSurfaceManager
-     * @param flags The VkQueueFlags
-     * @return VkBool32 true if physical device supports Vulkan surface operations
-     */
-    VkBool32 physicalDeviceHasQueueSurfaceSupport(VkSurfaceManager vkSurfaceManager, const VkQueueFlags flags);
-
     VkQueueManager *getQueueManager();
 
     /**
@@ -106,47 +110,15 @@ class VkDeviceManager
         return _bufferDeviceAddressSupported;
     }
 
-    /**
-     * @brief Whether the selected physical device supports the three Vulkan 1.2
-     * descriptor-indexing features the bindless texture array (VulkanRenderer's
-     * set 1) needs: descriptorBindingPartiallyBound, runtimeDescriptorArray and
-     * descriptorBindingSampledImageUpdateAfterBind.
-     *
-     * Always true once the constructor returns: unlike bufferDeviceAddress,
-     * there is no fallback path for this feature set, so _setBestDevice()
-     * throws AuraException immediately if the selected device lacks one
-     * rather than leaving a VkDeviceManager whose caller can be surprised
-     * by it later. Kept as a query (rather than just documenting the
-     * precondition) so callers can still assert/log the reason explicitly.
-     *
-     * @return true if all three features were supported and enabled.
-     */
-    [[nodiscard]] bool supportsBindlessTextures() const
-    {
-        return _bindlessTexturesSupported;
-    }
-
-    /**
-     * @brief Number of texture slots the bindless table may actually declare
-     *        on this device.
-     *
-     * kDesiredBindlessTextures clamped by every update-after-bind limit a
-     * combined-image-sampler array consumes. This is the *only* correct size
-     * to build the descriptor set layout, size the descriptor pool, or bounds
-     * check a texture index against -- using the unclamped constant instead
-     * fails at vkCreateDescriptorSetLayout on any device whose limits are
-     * lower than it (mobile drivers, in practice).
-     *
-     * Guaranteed >= kMinBindlessTextures: a device that cannot host even
-     * that is rejected at selection time.
-     */
-    [[nodiscard]] u32 maxBindlessTextures() const
-    {
-        return _maxBindlessTextures;
-    }
-
     //! The anisotropy a sampler may ask for: the device limit, or 1 when samplerAnisotropy is unsupported.
     [[nodiscard]] f32 maxSamplerAnisotropy() const noexcept;
+
+    //! VK_KHR_maintenance7 is on: a pass may mix inline commands and secondary buffers
+    //! (VK_RENDERING_CONTENTS_INLINE_BIT_KHR).
+    [[nodiscard]] bool mixedPassContents() const noexcept
+    {
+        return _mixedPassContents;
+    }
 
   private:
     VkInstance *_vkInstance; ///< Vulkan instance pointer used bind the best device
@@ -159,9 +131,8 @@ class VkDeviceManager
     VkPhysicalDeviceProperties _deviceProperties; ///< Store best physical device properties
     VkPhysicalDeviceFeatures _deviceFeatures;     ///< Store best physical device features
     bool _bufferDeviceAddressSupported = false;   ///< See supportsBufferDeviceAddress()
-    bool _bindlessTexturesSupported = false;      ///< See supportsBindlessTextures()
-    u32 _maxBindlessTextures = 0;                 ///< See maxBindlessTextures()
     f32 _maxSamplerAnisotropy = 1.0f;             ///< See maxSamplerAnisotropy()
+    bool _mixedPassContents = false;              ///< See mixedPassContents()
     u32 _physicaldeviceCount;                     ///< Number of available physical devices
 
     VkQueueManager _vkQueueManager; ///< Queue manager to create queues in a organized way.
@@ -178,26 +149,6 @@ class VkDeviceManager
      * Throws a `AuraException` if any Vulkan operation fails during device selection or creation.
      */
     void _setBestDevice(VkInstance vkInstance);
-
-    /**
-     * @brief Check extension support for the the physical device.
-     *
-     * @param exts Extensions supposed to be used for the final logic device.
-     * @return VkResult Result format for vulkan error code.
-     */
-    VkResult _checkDeviceExtensionSupport(std::vector<const char *> exts) const;
-
-    /**
-     * @brief Resolves maxBindlessTextures() against the selected device's
-     *        update-after-bind descriptor limits.
-     *
-     * Called once from _setBestDevice(), after the physical device is chosen
-     * and its descriptor-indexing feature support confirmed.
-     *
-     * @return The clamped slot count, always >= kMinBindlessTextures.
-     * @throws AuraException if the device's limits cannot host even that.
-     */
-    [[nodiscard]] u32 _queryMaxBindlessTextures() const;
 };
 
 } // namespace vk

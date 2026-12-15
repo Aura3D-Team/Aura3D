@@ -7,19 +7,17 @@ endif()
 
 find_package(Threads REQUIRED)
 find_package(ink 0.6.0 CONFIG REQUIRED)
-find_package(wma 0.12.0 CONFIG REQUIRED)
+find_package(wma 1.0.0 CONFIG REQUIRED)
 
 # Graphics Backends Dependencies Tracking
 #
-# AURA_FIND_* is what the installed config repeats: an enabled backend is not
-# always a package. Emscripten/Android reach GL through link options and NDK
-# system libs, so find_dependency(OpenGL) there fails on a target that links.
-# Linux needs no OpenGL package: wma opens libGL/libEGL with dlopen(), and the headers come with glad.
-if(AURA_ENABLE_OPENGL AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    find_package(OpenGL REQUIRED)
-    set(AURA_FIND_OPENGL ON)
+# AURA_FIND_* is what the installed config repeats: an enabled backend is not always a package. In a browser
+# WebGPU is a port of Emscripten's, so nothing is fetched there.
+if(AURA_ENABLE_WEBGPU AND NOT EMSCRIPTEN)
+    include(cmake/WgpuNative.cmake)
+    set(AURA_FIND_WGPU ON)
 else()
-    set(AURA_FIND_OPENGL OFF)
+    set(AURA_FIND_WGPU OFF)
 endif()
 
 if(AURA_ENABLE_VULKAN)

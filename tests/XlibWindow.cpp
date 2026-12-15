@@ -71,4 +71,14 @@ void Window::sync() const
     XSync(native(_display), False);
 }
 
+std::string Window::title() const
+{
+    char *name = nullptr;
+    if (!XFetchName(native(_display), _window, &name) || !name)
+        return {};
+    std::string out{name};
+    XFree(name);
+    return out;
+}
+
 } // namespace aura3d::test::xlib

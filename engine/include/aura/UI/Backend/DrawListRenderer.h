@@ -5,31 +5,39 @@
 
 #include <vector>
 
-#include "aura/Core/AuraCore.h"
+#include "aura/Core/Quad.h"
 #include "aura/Renderer/RenderHandles.h"
 #include "aura/UI/Core/DrawList.h"
 #include "aura/Utils/AlignedVector.h"
 
 /**
  * @file DrawListRenderer.h
- * @brief The only file in AuraUI that knows what a vertex is.
+ * @brief The only file in AuraUI that knows what reaches the GPU.
  *
- * Turns a @ref DrawList into IRenderer::drawBatch() calls, and keeps the
+ * Turns a @ref DrawList into IRenderer::drawQuads() calls, and keeps the
  * properties that made the engine's overlay path fast in the first place:
  *
  *  - **One draw call.** Solid rectangles sample the glyph atlas' opaque cell
  *    (FontAtlas::solidTexelUv()), so panels, borders and text share a texture
  *    and a batch. Font sizes packed on the same sheet also share that batch.
- *  - **No steady-state allocation.** Vertex and index storage is retained at
- *    its high-water mark across frames.
+ *  - **No steady-state allocation.** Quad storage is retained at its
+ *    high-water mark across frames.
  *  - **Rounded corners in constant geometry.** A nine-slice against the
  *    atlas' antialiased corner mask: at most eleven quads whatever the radius,
- *    against the one-span-per-scanline a filled cap would cost.
+ *    against the one-span-per-scanline a filled cap would cost. A signed
+ *    distance in the fragment shader would make it one quad, but needs radii in
+ *    every gfx::Quad or a pipeline of its own; the second splits the UI into a
+ *    draw call per run of panels and text.
+ *    https://iquilezles.org/articles/distfunctions2d/
  *  - **Clipping without state changes.** Quads are trimmed on the CPU, which
  *    is exact for axis-aligned geometry and costs nothing on the overwhelming
  *    majority of quads that are not cut at all.
  *  - **Nothing rebuilt that did not change.** build() is called only when the
- *    tree re-recorded; an idle UI re-submits the buffers it already has.
+ *    tree re-recorded; an idle UI re-submits the quads it already has. They
+ *    go to the GPU again each frame, 24 bytes a quad into the frame's arena:
+ *    keeping them in a buffer of their own would need its update outside the
+ *    render pass the UI is drawn in, and a copy and two barriers whenever the
+ *    UI changes. https://docs.vulkan.org/spec/latest/chapters/renderpass.html
  */
 
 namespace aura3d
@@ -59,7 +67,7 @@ class DrawListRenderer
     DrawListRenderer &operator=(const DrawListRenderer &) = delete;
 
     /**
-     * @brief Rebuilds the vertex data for @p list.
+     * @brief Rebuilds the quads for @p list.
      *
      * @param scale Device-pixel ratio. Positions are multiplied by it here and
      *        nowhere else, which is what keeps layout DPI-independent.
@@ -80,7 +88,7 @@ class DrawListRenderer
     }
     [[nodiscard]] usize quadCount() const noexcept
     {
-        return _quads;
+        return _instances.size();
     }
     /// @}
 
@@ -114,10 +122,11 @@ class DrawListRenderer
 
     /// @{
     /// Emission. Every path funnels into _quad(), which is the one place
-    /// clipping, scaling and vertex writing happen.
-    void _quad(const Rect &bounds, const Rect &clip, glm::vec2 uvMin, glm::vec2 uvMax, const glm::vec4 &color);
+    /// clipping, scaling and quad writing happen. Colours arrive packed once
+    /// per command (gfx::packColor()), not once per quad.
+    void _quad(const Rect &bounds, const Rect &clip, glm::vec2 uvMin, glm::vec2 uvMax, u32 color);
 
-    void _solid(const Rect &bounds, const Rect &clip, const glm::vec4 &color);
+    void _solid(const Rect &bounds, const Rect &clip, u32 color);
 
     //! Geometry on whole device pixels: an antialiased mask then lands texel for
     //! pixel, and a quad edge never resamples it against the atlas padding.
@@ -125,17 +134,11 @@ class DrawListRenderer
     //! A corner radius as whole device pixels, in logical units.
     [[nodiscard]] f32 _cornerRadius(f32 radius, const Rect &bounds) const noexcept;
 
-    void _roundedRect(const Rect &bounds, const Rect &clip, Corners radius, const glm::vec4 &color);
-    void _roundedBorder(const Rect &bounds, const Rect &clip, Corners radius, f32 width, const glm::vec4 &color);
+    void _roundedRect(const Rect &bounds, const Rect &clip, Corners radius, u32 color);
+    void _roundedBorder(const Rect &bounds, const Rect &clip, Corners radius, f32 width, u32 color);
 
     void _text(const DrawCommand &command);
     /// @}
-
-    /// Four vertices for the next quad, growing the buffer if it is full.
-    [[nodiscard]] gfx::BatchVertex *_quadSlot();
-
-    /// Grows the shared index buffer to cover @p quads, if it does not already.
-    void _reserveIndices(usize quads);
 
     IRenderer *_renderer = nullptr;
     ITextShaper *_shaper = nullptr;
@@ -154,21 +157,13 @@ class DrawListRenderer
     //! Cached solid-cell UV per page, so a rectangle costs no atlas lookup.
     std::vector<glm::vec2> _pageSolidUv;
 
-    AlignedVector<gfx::BatchVertex> _vertices;
-
-    /*
-     * Quad i always uses vertices 4i..4i+3, so its six indices are implied by
-     * its position. One 0-based pattern therefore serves every batch: a batch
-     * is submitted with its own slice of the vertices and the first
-     * quadCount*6 of these, which is why no index is ever written per frame.
-     */
-    std::vector<u32> _indices;
+    //! Every quad of the last build(), batches in order; cleared, never shrunk.
+    AlignedVector<gfx::Quad> _instances;
 
     std::vector<Batch> _batches;
 
     TextureHandle _white{};
 
-    usize _quads = 0;
     u32 _currentPage = 0;
 
     //! False while no glyph page exists, so rectangles fall back to _white.

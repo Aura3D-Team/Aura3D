@@ -84,7 +84,9 @@ class VkQueueManager
      *
      * @throws AuraException if no suitable queue family is found.
      */
-    u32 pushQueueInfo(VkPhysicalDevice physicalDevice, const VkQueueFlags flags, const f32 queuePriority);
+    //! From a family that can present to @p surface too, when it is not null.
+    u32 pushQueueInfo(VkPhysicalDevice physicalDevice, const VkQueueFlags flags, const f32 queuePriority,
+                      VkSurfaceKHR surface = VK_NULL_HANDLE);
 
     /**
      * @brief Finds a queue family index that supports the specified queue operations.
@@ -168,9 +170,6 @@ class VkQueueManager
      * @return std::vector<VkDeviceQueueCreateInfo> A vector of VkDeviceQueueCreateInfo.
      */
     std::vector<VkDeviceQueueCreateInfo> getDeviceQueueCreateInfos() const;
-
-    static void submitCmdIntoQueue(VkQueue queue, VkCommandBuffer *commandBuffer, VkSemaphore *imageAvailableSemaphore,
-                                   VkSemaphore *renderFinishedSemaphore, VkFence fence);
 
   private:
     // The key is a pair consisting of (queueFamilyIndex, VkQueueFlags).

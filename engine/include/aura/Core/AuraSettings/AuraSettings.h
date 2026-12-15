@@ -151,7 +151,7 @@ bool VSyncModeFromString(const std::string &s, VSyncMode &out);
 /// The settings spelling: `fifo`, `fifo_relaxed`, `mailbox`, `immediate`, `uncapped`.
 const char *VSyncModeToString(VSyncMode mode);
 
-/// Whether a frame waits for the display, so the loop needs no cap of its own. OpenGL and Metal take only this.
+/// Whether a frame waits for the display, so the loop needs no cap of its own.
 [[nodiscard]] bool VSyncModeSyncsToDisplay(VSyncMode mode) noexcept;
 
 /// `settings.json` becomes `settings.linux.json` (`android`, `wasm`, `windows`, `macos`, `ios`).

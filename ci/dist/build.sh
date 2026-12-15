@@ -15,13 +15,16 @@ build() {
     local source=$1
     shift
     # --fresh: the build directory may be left over from another image, with its cached tool paths.
-    (cd "$source" && cmake --preset linux-dist --fresh "$@" && cmake --build build/linux/dist --parallel \
+    # A count for --parallel: without one, Make starts every job at once and runs the runner out of memory.
+    (cd "$source" && cmake --preset linux-dist --fresh "$@" && cmake --build build/linux/dist --parallel "$(nproc)" \
         && cmake --install build/linux/dist)
 }
 
 build "$ink" -DINK_BUILD_TESTS=OFF
 build "$wma" -DWMA_BUILD_TESTS=OFF -DWMA_BUILD_EXAMPLES=OFF
-build "$aura" -DAURA_BUILD_TESTS=ON
+# Make, not Ninja: the shaders' dependency files give a rule two outputs, which the Ninja of Ubuntu 18.04 (1.8) refuses.
+# https://cmake.org/cmake/help/latest/command/add_custom_command.html#depfile
+build "$aura" -G "Unix Makefiles" -DAURA_BUILD_TESTS=ON
 
 ctest --test-dir "$aura/build/linux/dist" --output-on-failure
 

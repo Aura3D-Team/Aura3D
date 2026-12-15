@@ -62,10 +62,45 @@ class ISettingsSource
 };
 
 /**
+ * @brief Keeps a handler on a SettingsStore, and takes it off when destroyed.
+ *
+ * Move-only; an empty one holds nothing. Must not outlive the store, and a holder that captures `this` in its handler
+ * should hold the watch as a member, so the two end together.
+ */
+class SettingsWatch
+{
+  public:
+    SettingsWatch() noexcept = default;
+    SettingsWatch(SettingsWatch &&other) noexcept;
+    SettingsWatch &operator=(SettingsWatch &&other) noexcept;
+    SettingsWatch(const SettingsWatch &) = delete;
+    SettingsWatch &operator=(const SettingsWatch &) = delete;
+    ~SettingsWatch();
+
+    /// Takes the handler off now.
+    void reset() noexcept;
+    [[nodiscard]] bool active() const noexcept
+    {
+        return _store != nullptr;
+    }
+
+  private:
+    friend class SettingsStore;
+    SettingsWatch(const SettingsStore &store, u32 id) noexcept : _store(&store), _id(id)
+    {
+    }
+
+    const SettingsStore *_store = nullptr;
+    u32 _id = 0;
+};
+
+/**
  * @brief The effective value of every setting: defaults, then each source in turn, then runtime changes.
  *
- * Read once at startup by the subsystems that need a value, so nothing here is synchronised: load before threads
- * start, and call set() from the thread that owns the engine.
+ * A subsystem takes a setting that can change while it runs with bind(), which applies the value now and on every
+ * change, so startup and run time share one path. A change no handler takes is logged: it waits for whatever reads
+ * the setting next, usually the next start. Nothing here is synchronised: load before threads start, and change and
+ * watch values from the thread that owns the engine.
  */
 class SettingsStore
 {
@@ -77,10 +112,11 @@ class SettingsStore
     SettingsStore &operator=(const SettingsStore &) = delete;
     ~SettingsStore();
 
-    /// Replaces the sources and loads them. Runtime changes made with set() survive.
+    /// Replaces the sources and loads them: configuration, so a change nothing applies is not logged. Runtime changes
+    /// made with set() survive.
     void setSources(std::vector<std::unique_ptr<ISettingsSource>> sources);
 
-    /// Runs the sources again, from the defaults up, and tells subscribers about what changed.
+    /// Runs the sources again, from the defaults up, and tells the handlers about what changed.
     void reload();
 
     /// The value of @p key. The explicit specialisations are bool, int, double and std::string.
@@ -92,10 +128,26 @@ class SettingsStore
     /// Drops runtime changes, back to what the sources say.
     void clearRuntime();
 
-    /// Called after a reload or set() with the path of every setting whose value changed. Returns an id for
-    /// unsubscribe().
-    [[nodiscard]] u32 subscribe(ChangeHandler handler);
-    void unsubscribe(u32 id);
+    /// Calls @p handler with the new value of @p key each time it changes (set(), reload(), clearRuntime()).
+    template <class T, class Handler> [[nodiscard]] SettingsWatch watch(Key<T> key, Handler handler) const
+    {
+        return addHandler(key.index,
+                          [this, key, handler = std::move(handler)](std::string_view)
+                          {
+                              handler(get(key));
+                          });
+    }
+
+    /// watch(), having first called @p handler with the value @p key has now: one place applies the setting, at
+    /// startup and on every change after.
+    template <class T, class Handler> [[nodiscard]] SettingsWatch bind(Key<T> key, Handler handler) const
+    {
+        handler(get(key));
+        return watch(key, std::move(handler));
+    }
+
+    /// Calls @p handler with the path of every setting that changes.
+    [[nodiscard]] SettingsWatch subscribe(ChangeHandler handler) const;
 
     /// What the last reload() reported, one line each. Also logged.
     [[nodiscard]] const std::vector<std::string> &diagnostics() const noexcept
@@ -107,16 +159,41 @@ class SettingsStore
     [[nodiscard]] std::optional<SettingValue> value(std::string_view path) const;
 
   private:
+    friend class SettingsWatch;
+
+    //! A handler's setting when it watches every one.
+    static constexpr u16 kAnySetting = 0xFFFF;
+
+    struct Handler
+    {
+        u32 id;
+        u16 index;
+        ChangeHandler call;
+    };
+
+    [[nodiscard]] SettingsWatch addHandler(u16 index, ChangeHandler call) const;
+    void removeHandler(u32 id) const noexcept;
     bool setValue(u16 index, SettingValue value);
     void applyRuntime(std::vector<SettingValue> &values) const;
-    void notify(const std::vector<SettingValue> &before);
+    //! Whether a change nothing applies is logged: yes while running, no for the configuration setSources() loads.
+    enum class Announce : u8
+    {
+        No,
+        Yes
+    };
+
+    //! Runs the sources from the defaults up, and the handlers of what changed.
+    void load(Announce announce);
+    //! Runs the handlers of the setting at @p index, which has just changed.
+    void changed(u16 index, Announce announce);
 
     std::vector<std::unique_ptr<ISettingsSource>> _sources;
     std::vector<SettingValue> _values;
     std::vector<std::optional<SettingValue>> _runtime;
     std::vector<std::string> _diagnostics;
-    std::vector<std::pair<u32, ChangeHandler>> _handlers;
-    u32 _nextHandler = 1;
+    //! Watching changes nothing a reader sees, so a const store can be watched.
+    mutable std::vector<Handler> _handlers;
+    mutable u32 _nextHandler = 1;
 };
 
 template <> bool SettingsStore::get<bool>(Key<bool> key) const;

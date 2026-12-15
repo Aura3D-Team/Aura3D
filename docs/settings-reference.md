@@ -22,15 +22,15 @@
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `mode` | choice | "fifo" | How frames reach the display. `fifo` waits for it and never tears; `fifo_relaxed` may tear when late; `mailbox` does not wait and does not tear; `immediate` does not wait; `uncapped` is the best of those the surface has. OpenGL and Metal only take wait or no wait from it. One of `fifo`, `fifo_relaxed`, `mailbox`, `immediate`, `uncapped`. |
+| `mode` | choice | "fifo" | How frames reach the display. `fifo` waits for it and never tears; `fifo_relaxed` may tear when late; `mailbox` does not wait and does not tear; `immediate` does not wait; `uncapped` is the best of those the surface has. A browser always waits. One of `fifo`, `fifo_relaxed`, `mailbox`, `immediate`, `uncapped`. |
 | `fps_limit` | int | 0 | Frame cap for the modes that do not wait for the display. 0 is uncapped. 0 to 1000. |
 
 ## `renderer`
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `api` | choice | "auto" | Graphics API. `auto` is the platform's best; one that is unavailable falls back with a warning. One of `auto`, `vulkan`, `opengl`, `metal`, `software`. |
-| `msaa` | int | 1 | MSAA sample count, clamped to what the device supports; 1 is off. Vulkan only. 0 to 64. |
+| `api` | choice | "auto" | Graphics API. `auto` is the platform's best; one that is unavailable falls back with a warning. One of `auto`, `vulkan`, `webgpu`, `software`. |
+| `msaa` | int | 1 | MSAA sample count, clamped to what the device supports; 1 is off. WebGPU has 4 or off. 0 to 64. |
 | `frames_in_flight` | int | 2 | Frames the CPU may record ahead of the GPU. Vulkan only. 1 to 8. |
 | `gpu_timing` | bool | on in AURA_PROFILE_FRAME builds | Measure each frame's GPU time. Ignored without AURA_PROFILE_FRAME. |
 | `shader_hot_reload` | bool | on in debug builds | While run() drives the loop, rebuild the built-in 3D shaders when a file under paths.shaders changes (the build restages them). |

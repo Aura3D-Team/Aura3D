@@ -21,7 +21,7 @@ leaves the layer beneath it standing.
 | built-in | the schema | — |
 | code | `AuraConfig` | `config.set(setting::windowWidth, 1024)` |
 | file | `settings.json` | `{ "window": { "width": 800 } }` |
-| platform file | `settings.<linux\|windows\|macos\|ios\|android\|wasm>.json` beside it, only the keys that differ | `{ "renderer": { "api": "opengl" } }` |
+| platform file | `settings.<linux\|windows\|macos\|ios\|android\|wasm>.json` beside it, only the keys that differ | `{ "renderer": { "api": "webgpu" } }` |
 | environment | `AURA_` + the path in capitals, dots as `__` | `AURA_WINDOW__WIDTH=800` |
 | command line | `--set path=value`, after `config.arguments(argc, argv)` | `--set window.width=800` |
 | runtime | `settings->set(key, value)` | — |
@@ -88,7 +88,7 @@ aura3d::AuraConfig config;
 config.set(aura3d::setting::windowTitle, "Viewer")
       .set(aura3d::setting::windowWidth, 1024)
       .set(aura3d::setting::windowBackend, wma::WindowBackend::SDL3)
-      .set(aura3d::setting::rendererApi, "opengl");
+      .set(aura3d::setting::rendererApi, "webgpu");
 
 Engine engine(config);   // ships as one binary; no settings.json to lose
 ```
@@ -101,16 +101,49 @@ Values are checked when loaded, exactly like a file's.
 aura3d::AuraSettings *settings = aura3d::AuraSettings::get();
 
 settings->set(aura3d::setting::audioVolume, 0.5);   // false if refused
-
-const u32 id = settings->subscribe([](std::string_view path) { /* "audio.volume" */ });
-settings->unsubscribe(id);
-
-settings->reload();       // sources again; runtime changes stand
-settings->clearRuntime(); // drop them
+settings->reload();                                  // sources again; runtime changes stand
+settings->clearRuntime();                            // drop them
 ```
 
-Subsystems read their settings once, at startup. Subscribe to react to one afterwards.
-Call `set()` and `reload()` from the thread that owns the engine.
+The engine applies these as soon as they change:
+
+| Setting | Applied by |
+|---|---|
+| `audio.volume` | `AudioEngine::setMasterVolume()` |
+| `renderer.gpu_timing` | `IRenderer::setGpuTimingEnabled()` |
+| `window.title` | the window, and a `UIView` given no title of its own |
+| `logging.level` | every logger |
+
+Every other setting is built into the window, the device or a pipeline, and is read when one is made: at the next
+start, or by the new renderer after `Engine::switchBackend()`. A change nothing applies is logged, so it is never
+silent. Change settings from the thread that owns the engine.
+
+## Applying a setting yourself
+
+Your own subsystems take settings the way the engine's do. `bind()` applies the value now and on every change, so
+startup and run time share one line; `watch()` only reacts to changes. Each returns a `SettingsWatch`, which ends the
+watch when it is destroyed: keep it as a member of the object its handler reaches.
+
+```cpp
+class Music
+{
+  public:
+    explicit Music(const aura3d::AuraSettings &settings)
+        : _volume(settings.bind(aura3d::setting::audioVolume, [this](double v) { _mixer.setGain(v); }))
+    {
+    }
+
+  private:
+    Mixer _mixer;
+    aura3d::SettingsWatch _volume; // declared after what the handler uses, so it ends first
+};
+
+// every change, by path: for tools, logs, an options screen
+aura3d::SettingsWatch any = settings->subscribe([](std::string_view path) { /* "audio.volume" */ });
+```
+
+A const store can be watched, as `IRenderer::settings()` hands it out. A handler that ends another watch, by
+destroying its owner, is safe: the ended one is not called.
 
 ## Adding a setting
 
