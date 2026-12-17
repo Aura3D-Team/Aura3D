@@ -2,6 +2,18 @@
 
 All notable changes to Aura3D are documented in this file.
 
+## [1.0.0-rc.2]
+
+Needs libwma 1.0.0-rc.1. Run: the test suite on Linux. Not run on a phone or a touch screen.
+
+### Added
+
+- `UIRoot::cancelPress()`: takes back the press in progress, as if it had not happened. Its captor is cancelled, it does not count towards a double click, and focus stays.
+
+### Fixed
+
+- A tap on Android was a double click. SDL sends a mouse click made up from each touch ahead of the touch itself, and `UIView` dropped the mouse only once a finger was down, so both reached the UI; in a `TextField` every tap selected a word. A finger landing while the left button is held now takes that press back. Two taps are still a double click.
+
 ## [1.0.0-rc.1]
 
 The first release candidate of 1.0: from 1.0.0 the public API follows Semantic Versioning (docs/18). Resources can be

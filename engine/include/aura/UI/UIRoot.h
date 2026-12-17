@@ -222,6 +222,13 @@ class UIRoot
     /// Cancels transient interaction when the native window loses focus.
     void cancelInput();
 
+    /**
+     * Takes back the press in progress, as if it had not happened: its captor is cancelled and it does not count
+     * towards a double click. Focus stays where the press put it. For a press that turns out to be a duplicate, such
+     * as the mouse click a platform makes up from a touch it also reports.
+     */
+    void cancelPress();
+
     /// @}
 
     /// @name Keyboard input
@@ -470,8 +477,6 @@ class UIRoot
     std::vector<WidgetRef> _pressChain;
     glm::vec2 _pressPosition{0.0f};
     PointerKind _pressKind = PointerKind::Mouse;
-    PointerButton _lastPressButton = PointerButton::Left;
-    WidgetRef _lastPressTarget;
 
     //! Tooltip state: what the pointer is resting on, for how long, and the
     //! overlay currently showing for it.
@@ -489,10 +494,17 @@ class UIRoot
 
     //! Double-click detection: a second press close enough in time and space
     //! to the previous one.
+    struct PressHistory
+    {
+        f32 time = -1.0f;
+        glm::vec2 position{0.0f};
+        PointerButton button = PointerButton::Left;
+        WidgetRef target;
+        u32 clicks = 0;
+    };
     f32 _time = 0.0f;
-    f32 _lastPressTime = -1.0f;
-    glm::vec2 _lastPressPosition{0.0f};
-    u32 _clickCount = 0;
+    PressHistory _lastPress;
+    PressHistory _beforeLastPress; //!< What cancelPress() goes back to.
 };
 
 } // namespace aura3d::ui

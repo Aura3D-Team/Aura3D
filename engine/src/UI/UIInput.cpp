@@ -247,16 +247,17 @@ bool UIRoot::pointerDown(glm::vec2 position, PointerButton button, Modifiers mod
 
     _updateHover(position);
 
-    const bool nearby = glm::length(position - _lastPressPosition) <= _doubleClickSlop;
-    const bool soon = _doubleClickSeconds > 0.0f && _lastPressTime >= 0.0f &&
-                      _time - _lastPressTime <= _doubleClickSeconds && button == _lastPressButton &&
-                      _lastPressTarget.get() == hovered();
+    const bool nearby = glm::length(position - _lastPress.position) <= _doubleClickSlop;
+    const bool soon = _doubleClickSeconds > 0.0f && _lastPress.time >= 0.0f &&
+                      _time - _lastPress.time <= _doubleClickSeconds && button == _lastPress.button &&
+                      _lastPress.target.get() == hovered();
 
-    _clickCount = (nearby && soon) ? _clickCount + 1 : 1;
-    _lastPressTime = _time;
-    _lastPressPosition = position;
-    _lastPressButton = button;
-    _lastPressTarget = WidgetRef(hovered());
+    _beforeLastPress = _lastPress;
+    _lastPress = {.time = _time,
+                  .position = position,
+                  .button = button,
+                  .target = WidgetRef(hovered()),
+                  .clicks = (nearby && soon) ? _lastPress.clicks + 1 : 1};
 
     //! Before dispatch, so the press that dismisses a menu is not also
     //! delivered to whatever the menu was covering.
@@ -268,7 +269,7 @@ bool UIRoot::pointerDown(glm::vec2 position, PointerButton button, Modifiers mod
     PointerEvent event{.position = position,
                        .button = button,
                        .mods = mods,
-                       .clickCount = _clickCount,
+                       .clickCount = _lastPress.clicks,
                        .kind = kind,
                        .pressPosition = position};
 
@@ -408,7 +409,14 @@ void UIRoot::cancelInput()
     _dropHover();
     _closeTooltip();
     _overlay->closeLightDismissible();
-    _lastPressTime = -1.0f;
+    _lastPress.time = -1.0f;
+}
+
+void UIRoot::cancelPress()
+{
+    _endPress();
+    capturePointer(nullptr);
+    _lastPress = _beforeLastPress;
 }
 
 bool UIRoot::capturesPointer() const noexcept

@@ -708,6 +708,37 @@ void testContentScaleMultipliesTheBackingRatio()
     AURA_CHECK(ui.clicks == 1, "and input follows it");
 }
 
+/// What SDL sends for one tap on a phone: the mouse click it makes up from the touch, ahead of the touch itself.
+void tapAsSdlDoes(aura3d::test::FakeWindow &window, f64 x, f64 y)
+{
+    window.mouse.move(x, y);
+    window.mouse.press();
+    window.touch.down(1, x, y);
+    window.mouse.release();
+    window.touch.up(1, x, y);
+}
+
+void testTouchMadeUpMouseClickIsTakenBack()
+{
+    aura3d::test::FakeWindow window;
+    ScaledView ui(window);
+    tapAsSdlDoes(window, 50.0, 25.0);
+    AURA_CHECK(ui.clicks == 1, "a tap SDL also reports as a mouse click clicks once");
+
+    auto &field = ui.view->root().content()->add<TextField>("hello world");
+    field.layout() = {.width = Length::px(200.0f), .height = Length::px(30.0f), .hAlign = Alignment::Start};
+    ui.view->update(1.0f);
+    const glm::vec2 at = field.bounds().center();
+
+    tapAsSdlDoes(window, at.x, at.y);
+    AURA_CHECK(field.hasFocus() && field.selectedText().empty(),
+               "a tap in a text field puts the caret there, not a double click's word selection");
+
+    tapAsSdlDoes(window, at.x, at.y);
+    AURA_CHECK(!field.selectedText().empty() && field.selectedText().find(' ') == std::string::npos,
+               "while two taps are still a double click, which selects the word");
+}
+
 void testMinimizeDropsAStaleHover()
 {
     aura3d::test::FakeWindow window;
@@ -1129,6 +1160,7 @@ int main()
     testBottomInsetLeavesTheConfiguredShare();
     testContentScaleSizesTheTreeAndMapsInput();
     testContentScaleMultipliesTheBackingRatio();
+    testTouchMadeUpMouseClickIsTakenBack();
     testMinimizeDropsAStaleHover();
     testContentScaleIsClamped();
     testInvalidationTriggersRepaint();

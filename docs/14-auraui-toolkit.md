@@ -332,6 +332,7 @@ root.pointerDown(at, PointerButton::Left, {}, PointerKind::Touch);
 | A quick flick coasts and slows to a stop; a finger down stops it | `ScrollView` |
 | A tap focuses a `TextField` when the finger lifts, so a drag that starts on one scrolls the page and leaves the keyboard down | `TextField` |
 | A mouse drag over scrolling content is left to the widget under it | |
+| The mouse click a platform makes up from a touch (SDL, ahead of the touch) is taken back when the finger lands, so a tap is one click | `UIView`, through `UIRoot::cancelPress()` |
 
 The slop and the coasting are `ScrollPhysics`: `theme.metrics.scroll` for every view, `scrollView.setPhysics()` for one
 (`resetPhysics()` goes back to the theme's).

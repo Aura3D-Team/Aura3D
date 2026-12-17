@@ -90,6 +90,9 @@ enum class UIViewFlags : u8
     TouchActive = 1u << 2u,
     WindowFocused = 1u << 3u,
     FrameHitTest = 1u << 4u,
+    //! The left mouse button is down. A finger landing meanwhile is the touch that
+    //! press was made up from (SDL sends that click first), so the press is taken back.
+    MouseHeld = 1u << 5u,
 };
 INK_ENUM_FLAGS(UIViewFlags) // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
 

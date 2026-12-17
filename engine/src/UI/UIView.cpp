@@ -117,7 +117,7 @@ void UIView::detachInput()
     _cursor = wma::SystemCursor::Default;
     _window = nullptr;
     _mouse = nullptr;
-    INK_FLAG_CLEAR(_flags, UIViewFlags::TouchActive | UIViewFlags::PointerKnown);
+    INK_FLAG_CLEAR(_flags, UIViewFlags::TouchActive | UIViewFlags::PointerKnown | UIViewFlags::MouseHeld);
 }
 
 // -----------------------------------------------------------------------------
@@ -163,10 +163,16 @@ void UIView::attachInput(wma::IWindowManager &window)
                                          _syncPointer();
                                          _root.pointerDown(_pointer, toPointerButton(button),
                                                            _window->getKeyboardListener().modifiers());
+                                         if (button == wma::MouseButton::WMALeft)
+                                             INK_FLAG_SET(_flags, UIViewFlags::MouseHeld);
                                      },
                                      [this, button, alive]()
                                      {
-                                         if (alive.expired() || INK_FLAG_CHECK(_flags, UIViewFlags::TouchActive))
+                                         if (alive.expired())
+                                             return;
+                                         if (button == wma::MouseButton::WMALeft)
+                                             INK_FLAG_CLEAR(_flags, UIViewFlags::MouseHeld);
+                                         if (INK_FLAG_CHECK(_flags, UIViewFlags::TouchActive))
                                              return;
                                          _syncPointer();
                                          _root.pointerUp(_pointer, toPointerButton(button),
@@ -218,6 +224,12 @@ void UIView::attachInput(wma::IWindowManager &window)
             _finger = point.fingerId;
             trackFinger(point);
             INK_FLAG_SET(_flags, UIViewFlags::TouchActive);
+            if (INK_FLAG_CHECK(_flags, UIViewFlags::MouseHeld))
+            {
+                //! Without this every tap is a double click, which selects a word in a text field.
+                INK_FLAG_CLEAR(_flags, UIViewFlags::MouseHeld);
+                _root.cancelPress();
+            }
 
             //! A finger arrives already on the widget, so hover has to be
             //! established before the press or the press has nothing to land on.
